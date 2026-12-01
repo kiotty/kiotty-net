@@ -1,6 +1,7 @@
 #include "http/data/repository/machine/kiotty_http_machine.h"
 
 #include "base/domain/entity/kiotty_action.h"
+#include "core/kiotty_text.h"
 #include "http/data/repository/body/kiotty_http_body_plan_rules.h"
 #include "http/data/repository/body/kiotty_http_message_framing_parser.h"
 #include "http/data/repository/machine/kiotty_http_exchange.h"
@@ -178,8 +179,10 @@ namespace kiotty::net::implementation
         KiottyNetTransition onChunkEnd(Session context, Handle, Event event)
         {
             HttpSession& session = sessionOf(context);
-            const bool has_two_bytes = event.data.length == CHUNK_END_BYTES;
-            const bool is_line_end = has_two_bytes && lineOf(event.data).empty();
+            const Span<const char> end{ event.data.data, event.data.length };
+            const bool has_two_bytes = end.length == CHUNK_END_BYTES;
+            const bool is_line_end =
+                has_two_bytes && end[0] == CARRIAGE_RETURN && end[1] == LINE_FEED;
             if (!is_line_end) { return reject(session, KIOTTY_NET_HTTP_STATUS_BAD_REQUEST); }
             return readLine(session, CHUNK_SIZE, bodyTimeOf(session));
         }

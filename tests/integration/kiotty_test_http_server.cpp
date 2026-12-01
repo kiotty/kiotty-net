@@ -663,6 +663,24 @@ TEST_F(HttpServerTest, ChunkSizeLineAndTrailerLongerThanTheLimitAreRefused)
     }
 }
 
+TEST_F(HttpServerTest, ChunkDataWithoutItsLineEndIsBadRequest)
+{
+    create();
+    route(KIOTTY_NET_HTTP_METHOD_POST, "/echo", onEcho);
+    start();
+    const std::string head = "POST /echo HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n";
+    const std::string ends[] = { "XX", "\n\n", "\r\r", "\rX", "X\n" };
+    for (const std::string& end : ends)
+    {
+        kiotty_test::LoopbackPeer peer;
+        connect(peer);
+        send(peer, head + "3\r\nabc" + end + "0\r\n\r\n");
+        EXPECT_EQ(400, readResponse(peer).status);
+        EXPECT_TRUE(isClosedByServer(peer));
+    }
+    EXPECT_TRUE(app.textOf(app.body).empty());
+}
+
 TEST_F(HttpServerTest, StoppingInsideALongLineClosesWithTimeout)
 {
     ASSERT_EQ(KIOTTY_NET_CODE_SUCCESS, KiottyNet_configureServerBufferCapacity(&configuration, SMALL_RECEIVE, 4096, 4096));
