@@ -9,10 +9,20 @@ namespace kiotty::net::implementation
     {
         constexpr size_t MAX_INTERIM_REPLIES = 16;
 
-        LineResult      nextLine(StreamClient& line, const Deadline& deadline);
+        struct NextLine
+        {
+            LinePiece     piece;
+            KiottyNetCode code;
+        };
+
+        NextLine        nextLine(StreamClient& line, const Deadline& deadline);
+        NextLine        failedLine(KiottyNetCode code);
         ReplyHead       receiveHead(StreamClient& line,
                                     HttpReplyStore& reply,
                                     const Deadline& deadline);
+        ReplyHead       receiveStatusLine(StreamClient& line,
+                                          HttpReplyStore& reply,
+                                          const Deadline& deadline);
         size_t          stagedBytesOf(StreamClient& line);
         void            startBody(StreamClient& line,
                                   HttpClientState& state,
@@ -77,7 +87,8 @@ namespace kiotty::net::implementation
             return KiottyNetHttpReply{ code, 0, nullptr, 0 };
         }
         const Span<const KiottyNetHttpHeader> headers = state.reply.headers();
-        return KiottyNetHttpReply{ code, state.reply.status(), headers.data, headers.length };
+        const int32_t status = state.reply.statusLine().status;
+        return KiottyNetHttpReply{ code, status, headers.data, headers.length };
     }
 
     bool hasStagedReply(StreamClient& line)
@@ -107,29 +118,55 @@ namespace kiotty::net::implementation
 
     namespace
     {
-        LineResult nextLine(StreamClient& line, const Deadline& deadline)
+        NextLine nextLine(StreamClient& line, const Deadline& deadline)
         {
             const TimeLeftResult left = timeLeftOf(deadline);
-            if (!left) { return LineResult::failure(left.code); }
+            if (!left) { return failedLine(left.code); }
             const StreamResult stream = line.stream();
-            if (!stream) { return LineResult::failure(stream.code); }
-            return readLine(stream.value(), left.value);
+            if (!stream) { return failedLine(stream.code); }
+            const StagedPiece got = readLine(stream.value(), left.value);
+            const bool is_part = got.code == KIOTTY_NET_CODE_DELIMITER_NOT_FOUND;
+            const KiottyNetCode code = is_part ? KIOTTY_NET_CODE_SUCCESS : got.code;
+            return NextLine{ LinePiece{ got.data, !is_part }, code };
+        }
+
+        NextLine failedLine(KiottyNetCode code)
+        {
+            return NextLine{ LinePiece{ { nullptr, 0 }, false }, code };
+        }
+
+        ReplyHead receiveStatusLine(StreamClient& line,
+                                    HttpReplyStore& reply,
+                                    const Deadline& deadline)
+        {
+            bool saw_bytes = false;
+            for (;;)
+            {
+                const NextLine next = nextLine(line, deadline);
+                saw_bytes = saw_bytes || stagedBytesOf(line) > 0;
+                const bool is_lost = next.code != KIOTTY_NET_CODE_SUCCESS;
+                if (is_lost) { return ReplyHead{ next.code, saw_bytes }; }
+                saw_bytes = true;
+                const ReplyLineResult taken = reply.takeStatusLine(next.piece);
+                if (!taken) { return ReplyHead{ taken.code, true }; }
+                const bool is_whole = taken.value == LineStep::TAKEN;
+                if (is_whole) { return ReplyHead{ KIOTTY_NET_CODE_SUCCESS, true }; }
+            }
         }
 
         ReplyHead receiveHead(StreamClient& line, HttpReplyStore& reply, const Deadline& deadline)
         {
             reply.begin();
-            const LineResult status = nextLine(line, deadline);
-            if (!status) { return ReplyHead{ status.code, stagedBytesOf(line) > 0 }; }
-            const KiottyNetCode parsed = reply.takeStatusLine(status.value);
-            if (parsed != KIOTTY_NET_CODE_SUCCESS) { return ReplyHead{ parsed, true }; }
+            const ReplyHead status = receiveStatusLine(line, reply, deadline);
+            if (status.code != KIOTTY_NET_CODE_SUCCESS) { return status; }
             for (;;)
             {
-                const LineResult header = nextLine(line, deadline);
-                if (!header) { return ReplyHead{ header.code, true }; }
-                if (header.value.empty()) { return ReplyHead{ KIOTTY_NET_CODE_SUCCESS, true }; }
-                const KiottyNetCode stored = reply.takeHeader(header.value);
-                if (stored != KIOTTY_NET_CODE_SUCCESS) { return ReplyHead{ stored, true }; }
+                const NextLine next = nextLine(line, deadline);
+                if (next.code != KIOTTY_NET_CODE_SUCCESS) { return ReplyHead{ next.code, true }; }
+                const ReplyLineResult taken = reply.takeHeader(next.piece);
+                if (!taken) { return ReplyHead{ taken.code, true }; }
+                const bool is_end = taken.value == LineStep::BLANK;
+                if (is_end) { return ReplyHead{ KIOTTY_NET_CODE_SUCCESS, true }; }
             }
         }
 

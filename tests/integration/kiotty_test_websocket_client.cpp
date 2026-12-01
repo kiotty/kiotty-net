@@ -484,6 +484,43 @@ TEST_F(WebSocketClientTest, SendsAWellFormedUpgradeAndRejectsWrongAnswers)
     EXPECT_EQ(expected_errors, client_side.errorList());
 }
 
+TEST_F(WebSocketClientTest, ReplyLinesLongerThanTheReceiveCapacityAreTakenAtEveryCut)
+{
+    const size_t receive = 64;
+    ASSERT_EQ(KIOTTY_NET_CODE_SUCCESS, KiottyNet_configureClientBufferCapacity(&client_configuration, receive, 4096, 4096));
+    createClient();
+    for (size_t length = receive - 16; length < receive + 4; ++length)
+    {
+        port = kiotty_test::unusedPort();
+        FakeServer fake(port);
+        ASSERT_TRUE(fake.isListening());
+        startClient(nullptr);
+        std::string head;
+        ASSERT_TRUE(fake.acceptUpgrade(head));
+        const std::string accept = acceptFor(fieldOf(head, "Sec-WebSocket-Key"));
+        const std::string pad(length, 'p');
+        std::string response = switchingResponse(accept, "X-Pad: " + pad + "\r\n");
+        response.replace(0, std::strlen("HTTP/1.1 101 Switching Protocols"), "HTTP/1.1 101 " + pad);
+        ASSERT_TRUE(fake.send(response));
+        ASSERT_EQ(KIOTTY_NET_CODE_SUCCESS, KiottyNet_awaitWebSocketClient(client, WAIT_MS)) << length;
+        KiottyNet_closeWebSocketClient(client);
+        (void)finishClient();
+    }
+}
+
+TEST_F(WebSocketClientTest, ReplyLineLongerThanTheHeaderBufferIsProtocolError)
+{
+    ASSERT_EQ(KIOTTY_NET_CODE_SUCCESS, KiottyNet_configureHttpHeaderCapacity(&limits, 512, 8));
+    createClient();
+    FakeServer fake(port);
+    ASSERT_TRUE(fake.isListening());
+    startClient(nullptr);
+    std::string head;
+    ASSERT_TRUE(fake.acceptUpgrade(head));
+    ASSERT_TRUE(fake.send("HTTP/1.1 101 Switching Protocols\r\nX-Long: " + std::string(600, 'a')));
+    EXPECT_EQ(KIOTTY_NET_CODE_PROTOCOL_ERROR, finishClient());
+}
+
 TEST_F(WebSocketClientTest, OffersSubprotocolsAndAcceptsOneOfThemOrNone)
 {
     createClient();

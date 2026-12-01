@@ -38,25 +38,6 @@ namespace kiotty::net::implementation
         return *static_cast<HttpSession*>(context);
     }
 
-    bool isPartialLine(const KiottyNetConnectionEvent& event)
-    {
-        return event.code == KIOTTY_NET_CODE_DELIMITER_NOT_FOUND;
-    }
-
-    Span<const char> lineOf(KiottyNetSpan data)
-    {
-        const bool has_line_end = data.length >= LINE_END_SPAN.length;
-        const size_t length = has_line_end ? data.length - LINE_END_SPAN.length : data.length;
-        return Span<const char>{ data.data, length };
-    }
-
-    LinePiece linePieceOf(const KiottyNetConnectionEvent& event)
-    {
-        const Span<const char> whole{ event.data.data, event.data.length };
-        if (isPartialLine(event)) { return LinePiece{ whole, false }; }
-        return LinePiece{ lineOf(event.data), true };
-    }
-
     KiottyNetTransition beginExchange(HttpSession& session,
                                       KiottyNetConnectionHandle connection,
                                       uint32_t wait_milliseconds)

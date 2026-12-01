@@ -13,6 +13,7 @@ namespace kiotty::net::implementation
         : _header_buffer(header_buffer)
         , _headers(headers)
         , _header_length(0)
+        , _line_length(0)
         , _header_count(0)
         , _status_line(NO_STATUS_LINE)
     {
@@ -21,33 +22,37 @@ namespace kiotty::net::implementation
     void HttpReplyStore::begin()
     {
         _header_length = 0;
+        _line_length = 0;
         _header_count = 0;
         _status_line = NO_STATUS_LINE;
     }
 
-    KiottyNetCode HttpReplyStore::takeStatusLine(Span<const char> line)
+    ReplyLineResult HttpReplyStore::takeStatusLine(const LinePiece& piece)
     {
-        const size_t room = _header_buffer.length - _header_length;
-        if (line.length > room) { return KIOTTY_NET_CODE_BUFFER_FULL; }
-        const StatusLineResult parsed = parseStatusLine(line);
-        if (!parsed) { return parsed.code; }
-        _header_length += line.length;
+        const bool is_kept = keepPiece(piece.text);
+        if (!is_kept) { return ReplyLineResult::failure(KIOTTY_NET_CODE_BUFFER_FULL); }
+        if (!piece.is_line_end) { return ReplyLineResult::success(LineStep::MORE); }
+        const StatusLineResult parsed = parseStatusLine(closeLine());
+        if (!parsed) { return ReplyLineResult::failure(parsed.code); }
         _status_line = parsed.value;
-        return KIOTTY_NET_CODE_SUCCESS;
+        return ReplyLineResult::success(LineStep::TAKEN);
     }
 
-    KiottyNetCode HttpReplyStore::takeHeader(Span<const char> line)
+    ReplyLineResult HttpReplyStore::takeHeader(const LinePiece& piece)
     {
+        const bool is_first_piece = _line_length == 0;
+        const bool is_blank = is_first_piece && piece.is_line_end && piece.text.empty();
+        if (is_blank) { return ReplyLineResult::success(LineStep::BLANK); }
         const bool is_full = _header_count >= _headers.length;
-        if (is_full) { return KIOTTY_NET_CODE_BUFFER_FULL; }
-        const Span<char> copied = claimHeaderRoom(line);
-        if (copied.length != line.length) { return KIOTTY_NET_CODE_BUFFER_FULL; }
-        const Span<const char> text{ copied.data, copied.length };
-        const HeaderResult parsed = parseHeaderLine(text, text.length);
-        if (!parsed) { return KIOTTY_NET_CODE_PROTOCOL_ERROR; }
+        const bool is_kept = !is_full && keepPiece(piece.text);
+        if (!is_kept) { return ReplyLineResult::failure(KIOTTY_NET_CODE_BUFFER_FULL); }
+        if (!piece.is_line_end) { return ReplyLineResult::success(LineStep::MORE); }
+        const Span<const char> line = closeLine();
+        const HeaderResult parsed = parseHeaderLine(line, line.length);
+        if (!parsed) { return ReplyLineResult::failure(KIOTTY_NET_CODE_PROTOCOL_ERROR); }
         _headers[_header_count] = parsed.value;
         _header_count += 1;
-        return KIOTTY_NET_CODE_SUCCESS;
+        return ReplyLineResult::success(LineStep::TAKEN);
     }
 
     ReplyFramingResult HttpReplyStore::finish(KiottyNetHttpMethod method) const
@@ -55,9 +60,9 @@ namespace kiotty::net::implementation
         return selectReplyFraming(method, _status_line, headers());
     }
 
-    int32_t HttpReplyStore::status() const
+    StatusLine HttpReplyStore::statusLine() const
     {
-        return _status_line.status;
+        return _status_line;
     }
 
     Span<const KiottyNetHttpHeader> HttpReplyStore::headers() const
@@ -65,13 +70,20 @@ namespace kiotty::net::implementation
         return Span<const KiottyNetHttpHeader>{ _headers.data, _header_count };
     }
 
-    Span<char> HttpReplyStore::claimHeaderRoom(Span<const char> line)
+    bool HttpReplyStore::keepPiece(Span<const char> text)
     {
-        const size_t room = _header_buffer.length - _header_length;
-        if (line.length > room) { return Span<char>{ nullptr, 0 }; }
-        const Span<char> target{ _header_buffer.data + _header_length, line.length };
-        (void)target.copyFrom(line);
-        _header_length += line.length;
-        return target;
+        const Span<char> room = _header_buffer.skip(_header_length + _line_length);
+        if (text.length > room.length) { return false; }
+        (void)room.copyFrom(text);
+        _line_length += text.length;
+        return true;
+    }
+
+    Span<const char> HttpReplyStore::closeLine()
+    {
+        const Span<const char> line{ _header_buffer.data + _header_length, _line_length };
+        _header_length += _line_length;
+        _line_length = 0;
+        return line;
     }
 }

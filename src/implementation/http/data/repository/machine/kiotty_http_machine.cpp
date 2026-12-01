@@ -5,6 +5,7 @@
 #include "http/data/repository/body/kiotty_http_body_plan_rules.h"
 #include "http/data/repository/body/kiotty_http_message_framing_parser.h"
 #include "http/data/repository/machine/kiotty_http_exchange.h"
+#include "http/data/repository/machine/kiotty_http_line.h"
 #include "http/data/repository/machine/kiotty_http_rule_names.h"
 #include "http/domain/entity/kiotty_http_constants.h"
 #include "http/data/repository/upgrade/kiotty_http_upgrade_flow.h"

@@ -6,6 +6,8 @@
 #include <string>
 
 using kiotty::net::implementation::HttpReplyStore;
+using kiotty::net::implementation::LinePiece;
+using kiotty::net::implementation::LineStep;
 using kiotty::net::implementation::ReplyBodyKind;
 using kiotty::net::implementation::ReplyFramingResult;
 using kiotty::net::implementation::ReplyPhase;
@@ -40,12 +42,12 @@ namespace
 
         KiottyNetCode status(const std::string& line)
         {
-            return store.takeStatusLine(spanOf(line));
+            return store.takeStatusLine(LinePiece{ spanOf(line), true }).code;
         }
 
         KiottyNetCode header(const std::string& line)
         {
-            return store.takeHeader(spanOf(line));
+            return store.takeHeader(LinePiece{ spanOf(line), true }).code;
         }
     };
 }
@@ -56,7 +58,7 @@ TEST(HttpReplyStore, KeepsStatusAndHeaders)
     ASSERT_EQ(KIOTTY_NET_CODE_SUCCESS, fixture.status("HTTP/1.1 200 OK"));
     ASSERT_EQ(KIOTTY_NET_CODE_SUCCESS, fixture.header("Content-Length: 5"));
     ASSERT_EQ(KIOTTY_NET_CODE_SUCCESS, fixture.header("X-Id:  abc "));
-    EXPECT_EQ(200, fixture.store.status());
+    EXPECT_EQ(200, fixture.store.statusLine().status);
     const Span<const KiottyNetHttpHeader> headers = fixture.store.headers();
     ASSERT_EQ(2u, headers.length);
     EXPECT_EQ("Content-Length", textOf(headers[0].name));
@@ -104,6 +106,30 @@ TEST(HttpReplyStore, StatusLineLongerThanTheBufferIsBufferFull)
     EXPECT_EQ(KIOTTY_NET_CODE_BUFFER_FULL, fixture.status(line));
 }
 
+TEST(HttpReplyStore, PiecesMakeOneLineAndOnlyAWholeBlankLineIsBlank)
+{
+    StoreFixture fixture;
+    EXPECT_EQ(LineStep::MORE, fixture.store.takeStatusLine(LinePiece{ spanOf("HTTP/1.1 2"), false }).value);
+    EXPECT_EQ(LineStep::TAKEN, fixture.store.takeStatusLine(LinePiece{ spanOf("00 OK"), true }).value);
+    EXPECT_EQ(200, fixture.store.statusLine().status);
+    EXPECT_EQ(LineStep::MORE, fixture.store.takeHeader(LinePiece{ spanOf("X-Id: a"), false }).value);
+    EXPECT_EQ(LineStep::MORE, fixture.store.takeHeader(LinePiece{ spanOf("bc"), false }).value);
+    EXPECT_EQ(LineStep::TAKEN, fixture.store.takeHeader(LinePiece{ spanOf(""), true }).value);
+    EXPECT_EQ(LineStep::BLANK, fixture.store.takeHeader(LinePiece{ spanOf(""), true }).value);
+    const Span<const KiottyNetHttpHeader> headers = fixture.store.headers();
+    ASSERT_EQ(1u, headers.length);
+    EXPECT_EQ("abc", textOf(headers[0].value));
+}
+
+TEST(HttpReplyStore, PiecesOverTheBufferAreBufferFull)
+{
+    StoreFixture fixture;
+    ASSERT_EQ(KIOTTY_NET_CODE_SUCCESS, fixture.status("HTTP/1.1 200"));
+    const std::string piece(30, 'v');
+    EXPECT_EQ(LineStep::MORE, fixture.store.takeHeader(LinePiece{ spanOf(piece), false }).value);
+    EXPECT_EQ(KIOTTY_NET_CODE_BUFFER_FULL, fixture.store.takeHeader(LinePiece{ spanOf(piece), false }).code);
+}
+
 TEST(HttpReplyStore, HeaderCountOverTheTableIsBufferFull)
 {
     StoreFixture fixture;
@@ -130,7 +156,7 @@ TEST(HttpReplyStore, InterimReplyIsSkippedByBeginningAgain)
     ASSERT_TRUE(final_reply);
     EXPECT_EQ(ReplyPhase::FINAL, final_reply.value.phase);
     EXPECT_EQ(ReplyBodyKind::CHUNKED, final_reply.value.kind);
-    EXPECT_EQ(201, fixture.store.status());
+    EXPECT_EQ(201, fixture.store.statusLine().status);
     ASSERT_EQ(1u, fixture.store.headers().length);
     EXPECT_EQ("Transfer-Encoding", textOf(fixture.store.headers()[0].name));
 }

@@ -158,6 +158,7 @@ set(KIOTTY_NET_SOURCES
     src/implementation/websocket/data/state/kiotty_websocket_socket_state.cpp
     src/implementation/websocket/data/state/kiotty_websocket_client_state.cpp
     src/implementation/websocket/data/datasource/kiotty_websocket_socket_table.cpp
+    src/implementation/http/data/repository/machine/kiotty_http_line.cpp
     src/implementation/http/data/repository/machine/kiotty_http_machine.cpp
     src/implementation/base/data/infra/clock/kiotty_wall_clock.cpp
     src/implementation/http/data/repository/request/kiotty_http_request_store.cpp

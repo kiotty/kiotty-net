@@ -14,12 +14,6 @@ namespace kiotty::net::implementation
         constexpr size_t           WHOLE_STAGE = std::numeric_limits<size_t>::max();
         constexpr Span<const char> LINE_FEED_SPAN{ &LINE_FEED, 1 };
 
-        struct StagedPiece
-        {
-            Span<const char> data;
-            KiottyNetCode    code;
-        };
-
         StagedPiece      peekUntil(ConnectionStream& stream,
                                    Span<const char> delimiter,
                                    size_t max,
@@ -28,6 +22,7 @@ namespace kiotty::net::implementation
         StagedPiece      failedPiece(KiottyNetCode code);
         Span<const char> stagedOf(StageBase& stage);
         Span<const char> lineIn(Span<const char> piece);
+        Span<const char> beforeReturn(Span<const char> piece);
     }
 
     StagedResult ConnectionStream::peek(size_t wanted, uint32_t timeout_milliseconds)
@@ -86,15 +81,20 @@ namespace kiotty::net::implementation
         return resultOf(piece.data.length, piece.code);
     }
 
-    LineResult readLine(ConnectionStream stream, uint32_t timeout_milliseconds)
+    StagedPiece readLine(ConnectionStream stream, uint32_t timeout_milliseconds)
     {
         const uint32_t timeout = timeout_milliseconds;
         const StagedPiece piece = peekUntil(stream, LINE_FEED_SPAN, WHOLE_STAGE, timeout);
-        const bool is_too_long = piece.code == KIOTTY_NET_CODE_DELIMITER_NOT_FOUND;
-        if (is_too_long) { return LineResult::failure(KIOTTY_NET_CODE_BUFFER_FULL); }
-        if (piece.code != KIOTTY_NET_CODE_SUCCESS) { return LineResult::failure(piece.code); }
-        stream.consume(piece.data.length);
-        return LineResult::success(lineIn(piece.data));
+        if (piece.code == KIOTTY_NET_CODE_SUCCESS)
+        {
+            stream.consume(piece.data.length);
+            return StagedPiece{ lineIn(piece.data), piece.code };
+        }
+        const Span<const char> part = beforeReturn(piece.data);
+        const bool is_part = piece.code == KIOTTY_NET_CODE_DELIMITER_NOT_FOUND;
+        if (is_part && part.empty()) { return failedPiece(KIOTTY_NET_CODE_BUFFER_FULL); }
+        stream.consume(part.length);
+        return StagedPiece{ part, piece.code };
     }
 
     namespace
@@ -145,12 +145,17 @@ namespace kiotty::net::implementation
             return Span<const char>{ consumer.peek(), consumer.readable() };
         }
 
+        Span<const char> beforeReturn(Span<const char> piece)
+        {
+            const bool has_return = piece.length > 0 && piece[piece.length - 1] == CARRIAGE_RETURN;
+            const size_t length = has_return ? piece.length - 1 : piece.length;
+            return Span<const char>{ piece.data, length };
+        }
+
         Span<const char> lineIn(Span<const char> piece)
         {
             const size_t line_feed = piece.length - 1;
-            const bool has_return = line_feed > 0 && piece[line_feed - 1] == CARRIAGE_RETURN;
-            const size_t length = has_return ? line_feed - 1 : line_feed;
-            return Span<const char>{ piece.data, length };
+            return beforeReturn(Span<const char>{ piece.data, line_feed });
         }
     }
 }

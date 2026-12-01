@@ -1904,7 +1904,7 @@ class HttpClient : private StreamClient               // http/data/repository/cl
 };
 ```
 
-- 모두 `initialize` (create) 때 잡는다. 요청 중 할당은 없다. StreamClient 에 넘기는 설정은 `lineReadyOf` 가 고친 것이다: `receive_capacity = min(max(receive_capacity, max_header_bytes + 2), MemoryLimits::RECEIVE_CAPACITY)` (64 KiB). 그래서 응답의 줄 하나는 `max_header_bytes` 까지 Stage 에 들어가고, 앱이 `receive_capacity` 를 맞출 일이 없다.
+- 모두 `initialize` (create) 때 잡는다. 요청 중 할당은 없다. StreamClient 에는 앱의 설정을 그대로 넘긴다. Stage 보다 긴 줄은 `HttpReplyStore` 가 조각으로 이어 붙인다 (2026-12-01, 그 전에는 `lineReadyOf` 가 Stage 를 키웠다).
 - create 의 실패: limits 검사 (`INVALID_ARGUMENT`), 풀이 참 (`TABLE_FULL`), `StreamClient::initialize` 의 `StopSignal::open` 실패. 마지막은 `SocketCode` (`EMFILE` / `ENFILE` / `WSAEMFILE` 는 `OUT_OF_RESOURCE`) 를 `toNetCode` 가 `KIOTTY_NET_CODE_SOCKET_ERROR` 로 옮긴다. handle 은 slot 마다 한 번 열리므로 (`open` 은 열려 있으면 바로 SUCCESS) slot 이 처음 쓰일 때만 실패할 수 있다. Context 의 `LazyReusablePool<KiottyNetHttpClient>` 가 slot 을 준다.
 - **private 상속.** public 이면 StreamClient 의 `stream()` 이 BUSY 를 건너뛰고 HttpClient 의 상태 (body 진행) 를 어긋나게 할 수 있다. 공개 메서드는 6 개 (`initialize`, `reset`, `connect`, `exchange`, `headers`, `link`). 요청의 일은 `HttpClientExchange(HttpClientState&, StreamClient&)` 가 StreamClient 의 공개 메서드 (`stream()`, `reconnect`, `disconnect`, `stop()`) 만으로 한다. friend 는 없다 (R5).
 - **"이쪽이 열려 있나"** 는 `stream()` 의 성공 여부다 (socket 이 있나). `ConnectionStream::connected()` 는 peer 가 닫았는지 probe 하는 것이라 재시도 판단 (6.5 의 `is_reused`) 에 쓰지 않는다.
@@ -1930,29 +1930,25 @@ StagedResult ConnectionStream::peek(size_t wanted, uint32_t timeout_milliseconds
     }
 }
 
-LineResult readLine(ConnectionStream stream, uint32_t timeout_milliseconds)         // 자유 함수. peek / consume 위
+StagedPiece readLine(ConnectionStream stream, uint32_t timeout_milliseconds)        // 자유 함수. peek / consume 위
 {
-    const Deadline deadline(timeout_milliseconds);
-    size_t searched = 0;
-    for (;;)
+    const StagedPiece piece = peekUntil(stream, LINE_FEED_SPAN, WHOLE_STAGE, timeout_milliseconds);
+    if (piece.code == KIOTTY_NET_CODE_SUCCESS)
     {
-        if (deadline.expired()) { return LineResult::failure(KIOTTY_NET_CODE_TIMEOUT); }
-        const StagedResult staged = stream.peek(searched + 1, deadline.remaining());
-        if (!staged) { return LineResult::failure(staged.code); }
-        const size_t line_feed = findLineFeed(staged.value, searched);
-        if (line_feed < staged.value.length)
-        {
-            stream.consume(line_feed + 1);                                   // LF 까지만 소비
-            return LineResult::success(lineBefore(staged.value, line_feed));   // LF 와 그 앞의 CR 하나를 뺀다
-        }
-        searched = staged.value.length;
+        stream.consume(piece.data.length);                                   // LF 까지만 소비
+        return StagedPiece{ lineIn(piece.data), piece.code };                // LF 와 그 앞의 CR 하나를 뺀다
     }
+    const Span<const char> part = beforeReturn(piece.data);                  // 끝의 CR 은 Stage 에 남긴다
+    const bool is_part = piece.code == KIOTTY_NET_CODE_DELIMITER_NOT_FOUND;
+    if (is_part && part.empty()) { return failedPiece(KIOTTY_NET_CODE_BUFFER_FULL); }
+    stream.consume(part.length);
+    return StagedPiece{ part, piece.code };
 }
 ```
 
 - 수신 Stage 를 socket (TLS 면 복호화 결과) 으로 채우고 LF 까지의 줄을 돌려준다. 돌려준 Span 은 다음 stream 호출까지 유효하다. 응답 머리 저장소가 바로 복사한다.
 - LF 까지만 소비하므로 뒤의 바이트 (머리와 같이 온 body 앞부분) 는 Stage 에 남는다. 기존 `read()` 는 Stage 에 남은 것부터 준다.
-- 한 줄이 Stage 보다 길면 `BUFFER_FULL`. Stage 는 create 때 `max_header_bytes + 2` 이상 (상한 64 KiB) 이므로 `max_header_bytes` 안의 줄은 들어간다. `max_header_bytes` 가 64 KiB 를 넘을 때만 한 줄이 64 KiB 로 묶인다 (test `HeaderLineLongerThanTheReceiveCapacityFitsWhenWithinMaxHeaderBytes`).
+- 한 줄이 Stage 보다 길면 `{ 조각, DELIMITER_NOT_FOUND }` (2026-12-01). 조각 끝의 CR 은 남겨 두므로 CRLF 가 갈라지지 않는다. `HttpReplyStore` 가 이어 붙이고, 빈 줄은 이어 붙인 전체로 본다 (`LineStep::BLANK`). 머리 전체는 `max_header_bytes` 가 정한다.
 - 다른 길 (HttpClient 의 자기 줄 버퍼) 은 버퍼 하나와 복사 한 번이 더 든다. C2 에서 (a) 로 정했다.
 
 ### 6.3 요청 : `send`

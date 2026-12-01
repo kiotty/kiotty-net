@@ -637,7 +637,7 @@ typedef struct KiottyNetHttpClientRequest {
 | `TIMEOUT` | timeout 안에 머리까지 오지 않았다 (다시 연결 포함). 연결은 닫는다 |
 | `PEER_CLOSED` | 응답 머리 전에 서버가 끊었다. 다시 보내지 않은 POST / PATCH 도 (2.6) |
 | `PROTOCOL_ERROR` | 상태줄 / 헤더가 깨졌다. 101. 1xx 가 16 번을 넘었다. `Transfer-Encoding` 이 `chunked` 하나가 아니다. `Content-Length` 가 여럿이다 (값이 같아도). 연결은 닫는다 |
-| `BUFFER_FULL` | 응답 머리가 `max_header_bytes` / `max_headers` 를 넘었다. `max_header_bytes` 가 64 KiB 를 넘게 설정되었을 때 응답의 한 줄이 64 KiB 를 넘는다 |
+| `BUFFER_FULL` | 응답 머리가 `max_header_bytes` / `max_headers` 를 넘었다 |
 | `REQUEST_TOO_LARGE` | 보낼 머리가 `max_header_bytes` 를 넘는다 |
 | `TABLE_FULL` | 보낼 헤더 줄 수가 `max_headers` 를 넘는다. C++ 헤더 목록이 넘쳤다 |
 | `INVALID_ARGUMENT` | NULL, 잘못된 path / 헤더 / 메서드, 라이브러리가 쓰는 헤더, `BY_EXTENSION`, connect 한 적 없음 (인자가 틀린 connect 가 대상을 지운 뒤도) |
@@ -720,11 +720,11 @@ create 때 다 잡고 요청 중의 할당은 없다.
 |---|---|
 | 머리 버퍼 | `2 × max_header_bytes`. 앞 반은 공통 헤더, 뒤 반은 요청마다 만드는 머리 |
 | 응답 머리 저장소 | `max_header_bytes` + 헤더 표 `max_headers` 칸. 공통 헤더 표도 `max_headers` 칸 |
-| StreamClient | 수신 Stage `max(receive_capacity, max_header_bytes + 2)` (상한 64 KiB. 응답의 줄이 여기서 잘린다), `send_capacity`. TLS 면 TLS Stage |
+| StreamClient | 수신 Stage `receive_capacity`, `send_capacity`. TLS 면 TLS Stage |
 | 깨우는 handle | StreamClient 마다 하나: POSIX 는 pipe (fd 2 개), Windows 는 UDP socket 1 개. 평문 StreamClient 도 가진다. pool slot 이 처음 쓰일 때 열고 context 를 놓을 때까지 둔다. 열지 못하면 (fd / socket 이 모자람: `EMFILE`, `ENFILE`, `WSAEMFILE`) create 가 `{ SOCKET_ERROR, NULL }` 이다 |
 
 - 쓰는 limits 필드는 `max_header_bytes` (기본 8 KiB) 와 `max_headers` (기본 32) 둘이다. 응답 머리, 보내는 머리, 공통 헤더 저장소에 같은 값이 쓰인다. 서버 전용 필드 (`max_routes`, `max_body_bytes`, `response_bytes`, timeout, WebSocket 타이머) 는 읽지 않는다.
-- 응답의 헤더 한 줄은 `max_header_bytes` 까지 받는다 (최대 64 KiB). client 가 create 때 수신 Stage 를 `max(receive_capacity, max_header_bytes + 2)` 로 키우므로 앱이 `receive_capacity` 를 맞출 일은 없다. `max_header_bytes` 를 64 KiB 보다 크게 잡으면 한 줄만 64 KiB 로 묶인다 (머리 전체는 `max_header_bytes`).
+- 응답의 헤더 한 줄은 `max_header_bytes` 까지 받는다. `receive_capacity` 보다 긴 줄은 조각으로 받아 이어 붙이므로 앱이 `receive_capacity` 를 맞출 일은 없다.
 - 공통 헤더가 앞 반을 다 써도 요청 머리의 상한은 줄지 않는다.
 - body 버퍼는 없다. body 는 수신 Stage 에서 앱 버퍼로 바로 간다.
 

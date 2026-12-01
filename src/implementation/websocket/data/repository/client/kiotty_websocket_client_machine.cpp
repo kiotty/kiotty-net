@@ -3,8 +3,8 @@
 #include "base/domain/entity/kiotty_action.h"
 #include "core/kiotty_clock.h"
 #include "http/data/repository/machine/kiotty_http_close.h"
+#include "http/data/repository/machine/kiotty_http_line.h"
 #include "http/data/repository/machine/kiotty_http_rule_names.h"
-#include "http/data/repository/response/kiotty_http_status_line_parser.h"
 #include "websocket/data/repository/control/kiotty_websocket_control.h"
 #include "websocket/data/repository/frame/kiotty_websocket_frame_reader.h"
 #include "websocket/data/repository/handshake/kiotty_websocket_opening.h"
@@ -41,11 +41,9 @@ namespace kiotty::net::implementation
         KiottyNetTransition        readReplyLine(WebSocketClientState& state, HttpState next);
         KiottyNetTransition        openClient(WebSocketClientState& state);
         SocketState&               clientSocketOf(WebSocketClientState& state);
-        bool                       isPartialLine(const KiottyNetConnectionEvent& event);
-        Span<const char>           replyLineOf(KiottyNetSpan data);
         uint32_t                   replyTimeLeft(const WebSocketClientState& state);
         int32_t                    nextClientGeneration(int32_t generation);
-        bool                       isSwitchingLine(Span<const char> line);
+        bool                       isSwitching(const StatusLine& line);
         KiottyNetConnectionContext createClientSession(KiottyNetAppContext app_context,
                                                        KiottyNetConnectionInfo info);
         void                       releaseClientSession(KiottyNetAppContext app_context,
@@ -64,7 +62,10 @@ namespace kiotty::net::implementation
                 .when(WRITTEN)
                 .then(onUpgradeSent)
                 .to(UPGRADE_SENDING, STATUS_LINE),
-            KiottyNet_from(STATUS_LINE).when(READ).then(onStatusLine).to(HEADER_LINE, CLOSING),
+            KiottyNet_from(STATUS_LINE)
+                .when(READ)
+                .then(onStatusLine)
+                .to(STATUS_LINE, HEADER_LINE, CLOSING),
             KiottyNet_from(HEADER_LINE)
                 .when(READ)
                 .then(onResponseHeader)
@@ -114,8 +115,10 @@ namespace kiotty::net::implementation
         KiottyNetTransition onStatusLine(Session context, Handle, Event event)
         {
             WebSocketClientState& state = clientStateOf(context);
-            if (isPartialLine(event)) { return closeWith(KIOTTY_NET_CODE_PROTOCOL_ERROR); }
-            const bool is_switching = isSwitchingLine(replyLineOf(event.data));
+            const ReplyLineResult taken = state.reply.takeStatusLine(linePieceOf(event));
+            if (!taken) { return closeWith(KIOTTY_NET_CODE_PROTOCOL_ERROR); }
+            if (taken.value == LineStep::MORE) { return readReplyLine(state, STATUS_LINE); }
+            const bool is_switching = isSwitching(state.reply.statusLine());
             if (!is_switching) { return closeWith(KIOTTY_NET_CODE_PROTOCOL_ERROR); }
             return readReplyLine(state, HEADER_LINE);
         }
@@ -123,12 +126,9 @@ namespace kiotty::net::implementation
         KiottyNetTransition onResponseHeader(Session context, Handle, Event event)
         {
             WebSocketClientState& state = clientStateOf(context);
-            if (isPartialLine(event)) { return closeWith(KIOTTY_NET_CODE_PROTOCOL_ERROR); }
-            const Span<const char> line = replyLineOf(event.data);
-            if (line.empty()) { return openClient(state); }
-            const KiottyNetCode stored = state.reply.takeHeader(line);
-            const bool is_stored = stored == KIOTTY_NET_CODE_SUCCESS;
-            if (!is_stored) { return closeWith(KIOTTY_NET_CODE_PROTOCOL_ERROR); }
+            const ReplyLineResult taken = state.reply.takeHeader(linePieceOf(event));
+            if (!taken) { return closeWith(KIOTTY_NET_CODE_PROTOCOL_ERROR); }
+            if (taken.value == LineStep::BLANK) { return openClient(state); }
             return readReplyLine(state, HEADER_LINE);
         }
 
@@ -194,19 +194,6 @@ namespace kiotty::net::implementation
             return state.handler->socketAt(state.id.index);
         }
 
-        bool isPartialLine(const KiottyNetConnectionEvent& event)
-        {
-            return event.code == KIOTTY_NET_CODE_DELIMITER_NOT_FOUND;
-        }
-
-        Span<const char> replyLineOf(KiottyNetSpan data)
-        {
-            const bool has_line_end = data.length >= REPLY_LINE_END_SPAN.length;
-            const size_t length =
-                has_line_end ? data.length - REPLY_LINE_END_SPAN.length : data.length;
-            return Span<const char>{ data.data, length };
-        }
-
         uint32_t replyTimeLeft(const WebSocketClientState& state)
         {
             if (state.header_deadline == 0) { return 0; }
@@ -223,12 +210,10 @@ namespace kiotty::net::implementation
             return generation + 1;
         }
 
-        bool isSwitchingLine(Span<const char> line)
+        bool isSwitching(const StatusLine& line)
         {
-            const StatusLineResult parsed = parseStatusLine(line);
-            if (!parsed) { return false; }
-            const bool is_one_one = parsed.value.version == HttpVersion::V11;
-            return is_one_one && parsed.value.status == KIOTTY_NET_HTTP_STATUS_SWITCHING_PROTOCOLS;
+            const bool is_one_one = line.version == HttpVersion::V11;
+            return is_one_one && line.status == KIOTTY_NET_HTTP_STATUS_SWITCHING_PROTOCOLS;
         }
 
         KiottyNetConnectionContext createClientSession(KiottyNetAppContext app_context,

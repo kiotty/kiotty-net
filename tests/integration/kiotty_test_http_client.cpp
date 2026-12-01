@@ -796,6 +796,30 @@ TEST_F(HttpClientTest, NeverConnectedOrNullArgumentsAreInvalidArgument)
     EXPECT_EQ(refused_connect, unreachable.code);
 }
 
+TEST_F(HttpClientTest, ReplyLinesLongerThanTheReceiveCapacityAreTakenAtEveryCut)
+{
+    const size_t receive = 64;
+    ASSERT_EQ(KIOTTY_NET_CODE_SUCCESS, KiottyNet_configureClientBufferCapacity(&client_configuration, receive, 4096, 4096));
+    kiotty_test::LoopbackPeer peer;
+    connectToPeer(peer);
+    const std::string ends[] = { "\r\n", "\n" };
+    for (const std::string& end : ends)
+    {
+        for (size_t length = 1; length < receive * 2 + 8; ++length)
+        {
+            const std::string value(length, 'v');
+            const std::string wire = "HTTP/1.1 200 " + value + end + "X-Token: " + value + end + "Content-Length: 2" + end + end + "ok";
+            std::string head;
+            std::thread replier([&]() { answer(peer, head, wire); });
+            const KiottyNetHttpReply reply = KiottyNet_getHttp(client, "/token", nullptr, 0, WAIT_MS);
+            replier.join();
+            ASSERT_EQ(KIOTTY_NET_CODE_SUCCESS, reply.code) << length;
+            ASSERT_EQ(value, replyHeader(reply, "X-Token")) << length;
+            ASSERT_EQ("ok", readAll(client, 64).text) << length;
+        }
+    }
+}
+
 TEST_F(HttpClientTest, HeaderLineLongerThanTheReceiveCapacityFitsWhenWithinMaxHeaderBytes)
 {
     ASSERT_EQ(KIOTTY_NET_CODE_SUCCESS, KiottyNet_configureClientBufferCapacity(&client_configuration, 4096, 4096, 4096));

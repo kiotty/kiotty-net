@@ -2,13 +2,10 @@
 
 #include "base/data/datasource/kiotty_memory_limits.h"
 #include "core/kiotty_busy_guard.h"
-#include "core/kiotty_text.h"
 #include "http/data/repository/body/kiotty_http_upload_rules.h"
 #include "http/data/repository/client/kiotty_http_client_send.h"
 #include "http/data/repository/request/kiotty_http_request_head_builder.h"
 #include "http/data/repository/server/kiotty_http_configuration.h"
-
-#include <algorithm>
 
 namespace kiotty::net::implementation
 {
@@ -16,10 +13,9 @@ namespace kiotty::net::implementation
     {
         constexpr size_t HEAD_AREA_COUNT = 2;
 
-        KiottyNetCode                checkLimits(const KiottyNetHttpLimits& limits);
-        uint16_t                     defaultPortOf(const KiottyNetTlsClientConfiguration* tls);
-        KiottyNetClientConfiguration lineReadyOf(const HttpClientConfiguration& configuration);
-        size_t                       filePieceOf(size_t send_capacity);
+        KiottyNetCode checkLimits(const KiottyNetHttpLimits& limits);
+        uint16_t      defaultPortOf(const KiottyNetTlsClientConfiguration* tls);
+        size_t        filePieceOf(size_t send_capacity);
     }
 
     HttpClient::HttpClient()
@@ -40,7 +36,7 @@ namespace kiotty::net::implementation
         const KiottyNetHttpLimits& limits = configuration.limits;
         const KiottyNetCode checked = checkLimits(limits);
         if (checked != KIOTTY_NET_CODE_SUCCESS) { return checked; }
-        const KiottyNetCode base = StreamClient::initialize(id, lineReadyOf(configuration));
+        const KiottyNetCode base = StreamClient::initialize(id, configuration.client);
         if (base != KIOTTY_NET_CODE_SUCCESS) { return base; }
         const size_t half = limits.max_header_bytes;
         _head_bytes.assign(HEAD_AREA_COUNT * half, '\0');
@@ -118,15 +114,6 @@ namespace kiotty::net::implementation
         uint16_t defaultPortOf(const KiottyNetTlsClientConfiguration* tls)
         {
             return tls == nullptr ? HTTP_DEFAULT_PORT : HTTPS_DEFAULT_PORT;
-        }
-
-        KiottyNetClientConfiguration lineReadyOf(const HttpClientConfiguration& configuration)
-        {
-            KiottyNetClientConfiguration client = configuration.client;
-            const size_t line_bytes = configuration.limits.max_header_bytes + LINE_END_BYTES;
-            const size_t wanted = std::max(client.receive_capacity, line_bytes);
-            client.receive_capacity = std::min(wanted, MemoryLimits::RECEIVE_CAPACITY);
-            return client;
         }
 
         size_t filePieceOf(size_t send_capacity)

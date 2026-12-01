@@ -1,9 +1,7 @@
 #pragma once
 
-#include "core/kiotty_span.h"
 #include "http/data/repository/machine/kiotty_http_close.h"
 #include "http/data/state/kiotty_http_session.h"
-#include "http/domain/entity/kiotty_http_line_piece.h"
 #include "http/domain/entity/kiotty_http_state.h"
 #include "kiotty_net_http.h"
 #include "kiotty_net_statemachine.h"
@@ -13,9 +11,6 @@
 namespace kiotty::net::implementation
 {
     HttpSession&        sessionOf(KiottyNetConnectionContext context);
-    bool                isPartialLine(const KiottyNetConnectionEvent& event);
-    Span<const char>    lineOf(KiottyNetSpan data);
-    LinePiece           linePieceOf(const KiottyNetConnectionEvent& event);
     KiottyNetTransition beginExchange(HttpSession& session,
                                       KiottyNetConnectionHandle connection,
                                       uint32_t wait_milliseconds);

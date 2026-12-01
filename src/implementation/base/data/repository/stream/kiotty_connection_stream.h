@@ -16,8 +16,13 @@
 
 namespace kiotty::net::implementation
 {
-    using LineResult = Result<Span<const char>, KiottyNetCode>;
     using StagedResult = Result<Span<const char>, KiottyNetCode>;
+
+    struct StagedPiece
+    {
+        Span<const char> data;
+        KiottyNetCode    code;
+    };
 
     class ConnectionStream
     {
@@ -94,5 +99,5 @@ namespace kiotty::net::implementation
                               Span<char> buffer,
                               Span<const char> delimiter,
                               uint32_t timeout_milliseconds);
-    LineResult      readLine(ConnectionStream stream, uint32_t timeout_milliseconds);
+    StagedPiece     readLine(ConnectionStream stream, uint32_t timeout_milliseconds);
 }
