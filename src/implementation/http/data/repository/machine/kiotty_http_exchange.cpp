@@ -50,6 +50,13 @@ namespace kiotty::net::implementation
         return Span<const char>{ data.data, length };
     }
 
+    LinePiece linePieceOf(const KiottyNetConnectionEvent& event)
+    {
+        const Span<const char> whole{ event.data.data, event.data.length };
+        if (isPartialLine(event)) { return LinePiece{ whole, false }; }
+        return LinePiece{ lineOf(event.data), true };
+    }
+
     KiottyNetTransition beginExchange(HttpSession& session,
                                       KiottyNetConnectionHandle connection,
                                       uint32_t wait_milliseconds)

@@ -22,6 +22,8 @@ namespace
 {
     const char*    LOOPBACK_HOST = "127.0.0.1";
     const uint32_t WAIT_MS = 5000;
+    const size_t   SMALL_RECEIVE = 256;
+    const size_t   TINY_RECEIVE = 64;
 
     struct App
     {
@@ -580,24 +582,99 @@ TEST_F(HttpServerTest, MalformedRequestsGetTheirAutomaticStatus)
     }
 }
 
-TEST_F(HttpServerTest, LineLongerThanTheLimitIsNeverReadAsAWholeLine)
+TEST_F(HttpServerTest, HeaderLineLongerThanTheReceiveCapacityIsTakenAtEveryCut)
 {
+    ASSERT_EQ(KIOTTY_NET_CODE_SUCCESS, KiottyNet_configureServerBufferCapacity(&configuration, SMALL_RECEIVE, 4096, 4096));
+    ASSERT_EQ(KIOTTY_NET_CODE_SUCCESS, KiottyNet_configureHttpHeaderCapacity(&limits, 4096, 8));
+    create();
+    route(KIOTTY_NET_HTTP_METHOD_POST, "/echo", onEcho);
+    start();
+    kiotty_test::LoopbackPeer peer;
+    connect(peer);
+    for (size_t length = SMALL_RECEIVE - 16; length < SMALL_RECEIVE * 2 + 8; ++length)
+    {
+        const std::string value(length, 'v');
+        send(peer, "POST /echo HTTP/1.1\r\nX-Trace: " + value + "\r\nContent-Length: 5\r\n\r\nhello");
+        const Response response = readResponse(peer);
+        ASSERT_EQ(201, response.status) << length;
+        ASSERT_EQ("hello", response.body) << length;
+        ASSERT_EQ(value, app.textOf(app.header)) << length;
+    }
+}
+
+TEST_F(HttpServerTest, RequestLineLongerThanTheReceiveCapacityIsTakenAtEveryCut)
+{
+    ASSERT_EQ(KIOTTY_NET_CODE_SUCCESS, KiottyNet_configureServerBufferCapacity(&configuration, TINY_RECEIVE, 4096, 4096));
+    create();
+    route(KIOTTY_NET_HTTP_METHOD_POST, "/echo", onEcho);
+    start();
+    kiotty_test::LoopbackPeer peer;
+    connect(peer);
+    for (size_t length = 1; length < TINY_RECEIVE * 3; ++length)
+    {
+        const std::string query(length, 'q');
+        send(peer, "POST /echo?" + query + " HTTP/1.1\r\nContent-Length: 5\r\n\r\nhello");
+        const Response response = readResponse(peer);
+        ASSERT_EQ(201, response.status) << length;
+        ASSERT_EQ("hello", response.body) << length;
+        ASSERT_EQ(query, app.textOf(app.query)) << length;
+    }
+}
+
+TEST_F(HttpServerTest, LineLongerThanTheHeaderBufferIsHeaderFieldsTooLarge)
+{
+    ASSERT_EQ(KIOTTY_NET_CODE_SUCCESS, KiottyNet_configureHttpHeaderCapacity(&limits, 512, 8));
     create();
     route(KIOTTY_NET_HTTP_METHOD_GET, "/health", onHealth);
     start();
-    const std::string filler(64 * 1024, 'a');
+    const std::string filler(600, 'a');
     const std::string requests[] = {
         "GET /health?" + filler,
         "GET /health HTTP/1.1\r\nX-Long: " + filler,
     };
+    for (const std::string& request : requests)
+    {
+        kiotty_test::LoopbackPeer peer;
+        connect(peer);
+        send(peer, request);
+        EXPECT_EQ(431, readResponse(peer).status);
+        EXPECT_TRUE(isClosedByServer(peer));
+    }
+    EXPECT_EQ(0, app.requests.load());
+}
+
+TEST_F(HttpServerTest, ChunkSizeLineAndTrailerLongerThanTheLimitAreRefused)
+{
+    ASSERT_EQ(KIOTTY_NET_CODE_SUCCESS, KiottyNet_configureHttpHeaderCapacity(&limits, 512, 8));
+    create();
+    route(KIOTTY_NET_HTTP_METHOD_POST, "/echo", onEcho);
+    start();
+    const std::string head = "POST /echo HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n";
+    const std::string filler(600, 'a');
+    const std::string requests[] = { head + "5;" + filler, head + "0\r\nX-Trailer: " + filler };
+    const int expected[] = { 400, 431 };
     for (size_t i = 0; i < 2; ++i)
     {
         kiotty_test::LoopbackPeer peer;
         connect(peer);
         send(peer, requests[i]);
-        ASSERT_TRUE(waitDisconnects(i + 1)) << i;
-        EXPECT_EQ(KIOTTY_NET_CODE_PROTOCOL_ERROR, app.disconnectList()[i]) << i;
+        EXPECT_EQ(expected[i], readResponse(peer).status) << i;
+        EXPECT_TRUE(isClosedByServer(peer)) << i;
     }
+}
+
+TEST_F(HttpServerTest, StoppingInsideALongLineClosesWithTimeout)
+{
+    ASSERT_EQ(KIOTTY_NET_CODE_SUCCESS, KiottyNet_configureServerBufferCapacity(&configuration, SMALL_RECEIVE, 4096, 4096));
+    ASSERT_EQ(KIOTTY_NET_CODE_SUCCESS, KiottyNet_configureHttpTimeouts(&limits, 200, 15000));
+    create();
+    start();
+    kiotty_test::LoopbackPeer peer;
+    connect(peer);
+    send(peer, "GET /health?" + std::string(SMALL_RECEIVE * 2, 'a'));
+    EXPECT_TRUE(isClosedByServer(peer));
+    ASSERT_TRUE(waitDisconnects(1));
+    EXPECT_EQ(KIOTTY_NET_CODE_TIMEOUT, app.disconnectList()[0]);
 }
 
 TEST_F(HttpServerTest, SlowHeadersCloseWithTimeout)

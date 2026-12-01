@@ -19,6 +19,7 @@ namespace kiotty::net::implementation
         , _headers(headers)
         , _body_buffer(body_buffer)
         , _header_length(0)
+        , _line_length(0)
         , _version(HttpVersion::V11)
     {
     }
@@ -30,36 +31,38 @@ namespace kiotty::net::implementation
         _request.headers = _headers.data;
         _request.body = KiottyNetSpan{ _body_buffer.data, 0 };
         _header_length = 0;
+        _line_length = 0;
         _version = HttpVersion::V11;
     }
 
-    KiottyNetHttpStatus HttpRequestStore::takeRequestLine(Span<const char> line)
+    LineStepResult HttpRequestStore::takeRequestLine(const LinePiece& piece)
     {
-        const Span<char> copied = claimHeaderRoom(line);
-        if (copied.length != line.length) { return TOO_LARGE; }
-        const Span<const char> text{ copied.data, copied.length };
-        const RequestLineResult parsed = parseRequestLine(text);
-        if (!parsed) { return parsed.code; }
+        if (!keepPiece(piece.text)) { return LineStepResult::failure(TOO_LARGE); }
+        if (!piece.is_line_end) { return LineStepResult::success(LineStep::MORE); }
+        const RequestLineResult parsed = parseRequestLine(closeLine());
+        if (!parsed) { return LineStepResult::failure(parsed.code); }
         _request.method = parsed.value.method;
         _request.path = spanOf(parsed.value.path);
         _request.query = spanOf(parsed.value.query);
         _version = parsed.value.version;
-        return NO_ERROR_STATUS;
+        return LineStepResult::success(LineStep::TAKEN);
     }
 
-    KiottyNetHttpStatus HttpRequestStore::takeHeader(Span<const char> line)
+    LineStepResult HttpRequestStore::takeHeader(const LinePiece& piece)
     {
+        const bool is_first_piece = _line_length == 0;
+        const bool is_blank = is_first_piece && piece.is_line_end && piece.text.empty();
+        if (is_blank) { return LineStepResult::success(LineStep::BLANK); }
         const bool is_full = _request.header_count >= _headers.length;
-        if (is_full) { return TOO_LARGE; }
+        if (is_full) { return LineStepResult::failure(TOO_LARGE); }
         const size_t room = _header_buffer.length - _header_length;
-        const Span<char> copied = claimHeaderRoom(line);
-        if (copied.length != line.length) { return TOO_LARGE; }
-        const Span<const char> text{ copied.data, copied.length };
-        const HeaderResult parsed = parseHeaderLine(text, room);
-        if (!parsed) { return parsed.code; }
+        if (!keepPiece(piece.text)) { return LineStepResult::failure(TOO_LARGE); }
+        if (!piece.is_line_end) { return LineStepResult::success(LineStep::MORE); }
+        const HeaderResult parsed = parseHeaderLine(closeLine(), room);
+        if (!parsed) { return LineStepResult::failure(parsed.code); }
         _headers[_request.header_count] = parsed.value;
         _request.header_count += 1;
-        return NO_ERROR_STATUS;
+        return LineStepResult::success(LineStep::TAKEN);
     }
 
     RequestFramingResult HttpRequestStore::finishHeaders()
@@ -95,14 +98,21 @@ namespace kiotty::net::implementation
         return _body_buffer;
     }
 
-    Span<char> HttpRequestStore::claimHeaderRoom(Span<const char> line)
+    bool HttpRequestStore::keepPiece(Span<const char> text)
     {
-        const size_t room = _header_buffer.length - _header_length;
-        if (line.length > room) { return Span<char>{ nullptr, 0 }; }
-        const Span<char> target{ _header_buffer.data + _header_length, line.length };
-        (void)target.copyFrom(line);
-        _header_length += line.length;
-        return target;
+        const Span<char> room = _header_buffer.skip(_header_length + _line_length);
+        if (text.length > room.length) { return false; }
+        (void)room.copyFrom(text);
+        _line_length += text.length;
+        return true;
+    }
+
+    Span<const char> HttpRequestStore::closeLine()
+    {
+        const Span<const char> line{ _header_buffer.data + _header_length, _line_length };
+        _header_length += _line_length;
+        _line_length = 0;
+        return line;
     }
 
     namespace

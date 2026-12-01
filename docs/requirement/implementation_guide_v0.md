@@ -1003,13 +1003,13 @@ constexpr auto HTTP_RULES = KiottyNet_rules(
 
 | 상태 | entry action | 이벤트가 오면 |
 |---|---|---|
-| `REQUEST_LINE` | `readUntil(CRLF, lineLimit)` + `header_timeout` (keep-alive 의 다음 요청이면 `keep_alive_timeout`) | READ: `startHeaderClock`, 줄을 헤더 버퍼로 복사하고 method / path / query / version 을 자른다 (`takeRequestLine`). 400 / 414 / 431 / 501 은 `reject` |
-| `HEADER_LINE` | `readUntil(CRLF, lineLimit)` + `headerTimeLeft` | READ: 빈 줄이면 `afterHeaders`. 아니면 `takeHeader` (복사하고 `{ name, value }`). 공간이나 개수가 모자라면 431, 형식은 400 |
+| `REQUEST_LINE` | `readUntil(CRLF, lineLimit)` + `header_timeout` (keep-alive 의 다음 요청이면 `keep_alive_timeout`) | READ: 시계가 서 있으면 `startHeaderClock`, 조각 (`event.code` 가 `DELIMITER_NOT_FOUND`) 을 헤더 버퍼에 이어 붙이고 다시 `REQUEST_LINE`. 줄이 끝나면 method / path / query / version 을 자른다 (`takeRequestLine`). 400 / 414 / 431 / 501 은 `reject` |
+| `HEADER_LINE` | `readUntil(CRLF, lineLimit)` + `headerTimeLeft` | READ: `takeHeader` 가 조각을 이어 붙인다. `MORE` 면 다시 `HEADER_LINE`, 이어 붙인 줄이 비었으면 (`BLANK`) `afterHeaders`, 아니면 `{ name, value }`. 공간이나 개수가 모자라면 431, 형식은 400 |
 | `BODY` | `read(min(body_remaining, receive_capacity))` + `header_timeout` | READ: body 버퍼에 이어 붙인다. 남은 것이 0 이면 `dispatch` |
-| `CHUNK_SIZE` | `readUntil(CRLF, lineLimit)` | READ: 크기를 읽는다 (확장은 버린다). 0 이면 `TRAILER`. 합이 `max_body_bytes` 를 넘으면 413 |
+| `CHUNK_SIZE` | `readUntil(CRLF, lineLimit)` | READ: 조각이면 400. 크기를 읽는다 (확장은 버린다). 0 이면 `TRAILER`. 합이 `max_body_bytes` 를 넘으면 413 |
 | `CHUNK_DATA` | `read` 조각 | READ: 이어 붙인다. chunk 가 끝나면 `read(2)` 로 `CHUNK_END` |
 | `CHUNK_END` | `read(2)` | READ: CRLF 가 아니면 400 |
-| `TRAILER` | `readUntil(CRLF, lineLimit)` | READ: 빈 줄이면 `dispatch`. trailer 는 버린다 |
+| `TRAILER` | `readUntil(CRLF, lineLimit)` | READ: 조각이면 431. 빈 줄이면 `dispatch`. trailer 는 버린다 |
 | `CONTINUING` | `write("HTTP/1.1 100 Continue\r\n\r\n")` | WRITTEN: `readFirstBody` (Content-Length 면 `BODY`, chunked 면 `CHUNK_SIZE`) |
 | `WORKING` | `thenWork()` | WORK_STARTED: `startWork` (4.6). WRITTEN: finish 뒤의 조각 (4.7 의 `onSent`). READ: worker 가 다음 요청을 연 경우 (4.9 의 HEAD) |
 | `SENDING` | `write(조각)` | WRITTEN 마다 `sendNext` (4.7) |
@@ -1017,7 +1017,7 @@ constexpr auto HTTP_RULES = KiottyNet_rules(
 
 TIMEOUT 은 어느 상태든 `close(TIMEOUT)` 이다 (408 은 보내지 않는다). CLOSED 는 `onClosed` 가 끊김 action 을 부른다.
 
-**헤더는 줄 단위로 읽는다.** `readUntil(CRLFCRLF, max_header_bytes)` 한 번이 더 간단하지만, 그러면 `max_header_bytes ≤ receive_capacity` 여야 한다 (1.2 의 `REQUEST_TOO_LARGE`). 줄 단위로 읽으면 Stage 에 걸리는 조건은 "줄 하나 ≤ receive_capacity" 뿐이고 헤더 전체 크기는 헤더 버퍼가 정한다. `lineLimit = min(receive_capacity, max_header_bytes + 2)` 이다. 기본값 (recv 8 KiB, header 8 KiB) 에서 줄 하나는 8 KiB 까지 들어간다. 2026-11-16 전의 기본 recv 4 KiB 에서는 4 KiB 를 넘는 줄 하나가 `max_header_bytes` 안이어도 닫혔다 (그래서 기본 수신을 8 KiB 로 올렸다). 줄이 lineLimit 을 넘으면 base 가 `KIOTTY_NET_CODE_PROTOCOL_ERROR` 로 닫는다 (응답 없음). 헤더 공간이 모자라면 HttpServer 가 431 을 보낸다.
+**헤더는 줄 단위로 읽는다.** `readUntil(CRLFCRLF, max_header_bytes)` 한 번이 더 간단하지만, 그러면 `max_header_bytes ≤ receive_capacity` 여야 한다 (1.2 의 `REQUEST_TOO_LARGE`). 줄 단위로 읽고 긴 줄은 조각으로 이어 붙이므로 (2026-12-01) Stage 에 걸리는 조건은 없고 헤더 전체 크기는 헤더 버퍼가 정한다. `lineLimit = min(receive_capacity, max_header_bytes + 2)` 이다. 기본값 (recv 8 KiB, header 8 KiB) 에서 줄 하나는 8 KiB 까지 들어간다. 줄이 lineLimit 을 넘으면 base 가 `DELIMITER_NOT_FOUND` 와 조각을 주고 (2026-12-01 전에는 닫았다) store 가 이어 붙인다. 마지막 조각은 CRLF 만일 수 있으므로 빈 줄은 이어 붙인 전체로 판정한다. 헤더 공간이 모자라면 HttpServer 가 431 을 보낸다.
 
 ```cpp
 KiottyNetTransition beginExchange(HttpSession& session, KiottyNetConnectionHandle connection, uint32_t wait_milliseconds)

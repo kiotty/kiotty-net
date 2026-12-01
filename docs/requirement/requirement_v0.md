@@ -1208,7 +1208,7 @@ timeout
 | 응답 송신 (write lane 조각) | base 의 `send_timeout_milliseconds` (7절) | 끊김 reason `PEER_NOT_READING` |
 | Work 의 write | `writeHttpWorkChunk` 의 인자 | 그 호출이 `TIMEOUT`. 연결은 worker 가 닫는다 |
 
-- 줄 하나는 `min(receive_capacity, max_header_bytes + 2)` 까지 읽는다. 넘으면 base 가 `PROTOCOL_ERROR` 로 닫는다 (응답 없음). 헤더 공간이나 개수가 모자라면 431 이다.
+- 요청 줄과 헤더 줄은 `receive_capacity` 보다 길어도 된다. `min(receive_capacity, max_header_bytes + 2)` 조각씩 헤더 버퍼에 이어 붙이고, 빈 줄인지는 이어 붙인 전체로 본다. 헤더 공간이나 개수가 모자라면 431 이다. chunk 크기 줄은 조각 하나를 넘으면 400, trailer 줄은 431 (2026-12-01).
 
 thread
 

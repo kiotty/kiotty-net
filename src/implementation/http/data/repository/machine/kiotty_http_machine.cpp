@@ -70,7 +70,7 @@ namespace kiotty::net::implementation
             KiottyNet_from(REQUEST_LINE)
                 .when(READ)
                 .then(onRequestLine)
-                .to(HEADER_LINE, SENDING, CLOSING),
+                .to(REQUEST_LINE, HEADER_LINE, SENDING, CLOSING),
             KiottyNet_from(HEADER_LINE)
                 .when(READ)
                 .then(onHeaderLine)
@@ -102,7 +102,7 @@ namespace kiotty::net::implementation
             KiottyNet_from(WORKING)
                 .when(READ)
                 .then(onRequestLine)
-                .to(HEADER_LINE, SENDING, CLOSING),
+                .to(REQUEST_LINE, HEADER_LINE, SENDING, CLOSING),
             KiottyNet_from(SENDING).when(WRITTEN).then(onSent).to(SENDING, REQUEST_LINE, CLOSING),
             KiottyNet_from(UPGRADED).when(WRITTEN).then(onUpgraded).to(UPGRADED, CLOSING),
             KiottyNet_from(UPGRADED).when(READ).then(onUpgraded).to(UPGRADED, CLOSING),
@@ -133,21 +133,20 @@ namespace kiotty::net::implementation
         KiottyNetTransition onRequestLine(Session context, Handle, Event event)
         {
             HttpSession& session = sessionOf(context);
-            if (isPartialLine(event)) { return closeWith(KIOTTY_NET_CODE_PROTOCOL_ERROR); }
-            startHeaderClock(session);
-            const KiottyNetHttpStatus status = session.request.takeRequestLine(lineOf(event.data));
-            if (status != NO_ERROR_STATUS) { return reject(session, status); }
-            return readLine(session, HEADER_LINE, headerTimeLeft(session));
+            const bool is_clock_running = session.state.header_deadline != 0;
+            if (!is_clock_running) { startHeaderClock(session); }
+            const LineStepResult taken = session.request.takeRequestLine(linePieceOf(event));
+            if (!taken) { return reject(session, taken.code); }
+            const HttpState next = taken.value == LineStep::MORE ? REQUEST_LINE : HEADER_LINE;
+            return readLine(session, next, headerTimeLeft(session));
         }
 
         KiottyNetTransition onHeaderLine(Session context, Handle, Event event)
         {
             HttpSession& session = sessionOf(context);
-            if (isPartialLine(event)) { return closeWith(KIOTTY_NET_CODE_PROTOCOL_ERROR); }
-            const Span<const char> line = lineOf(event.data);
-            if (line.empty()) { return afterHeaders(session); }
-            const KiottyNetHttpStatus status = session.request.takeHeader(line);
-            if (status != NO_ERROR_STATUS) { return reject(session, status); }
+            const LineStepResult taken = session.request.takeHeader(linePieceOf(event));
+            if (!taken) { return reject(session, taken.code); }
+            if (taken.value == LineStep::BLANK) { return afterHeaders(session); }
             return readLine(session, HEADER_LINE, headerTimeLeft(session));
         }
 
@@ -159,7 +158,7 @@ namespace kiotty::net::implementation
         KiottyNetTransition onChunkSize(Session context, Handle, Event event)
         {
             HttpSession& session = sessionOf(context);
-            if (isPartialLine(event)) { return closeWith(KIOTTY_NET_CODE_PROTOCOL_ERROR); }
+            if (isPartialLine(event)) { return reject(session, BAD_REQUEST); }
             const LengthResult size = parseChunkSize(lineOf(event.data));
             if (!size) { return reject(session, size.code); }
             if (size.value == 0) { return readLine(session, TRAILER, bodyTimeOf(session)); }
@@ -188,7 +187,7 @@ namespace kiotty::net::implementation
         KiottyNetTransition onTrailer(Session context, Handle, Event event)
         {
             HttpSession& session = sessionOf(context);
-            if (isPartialLine(event)) { return closeWith(KIOTTY_NET_CODE_PROTOCOL_ERROR); }
+            if (isPartialLine(event)) { return reject(session, TOO_LARGE); }
             if (lineOf(event.data).empty()) { return dispatch(session); }
             return readLine(session, TRAILER, bodyTimeOf(session));
         }
