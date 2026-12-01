@@ -198,12 +198,13 @@ namespace kiotty_test
         return of(context).next();
     }
 
-    KiottyNetConnectionAction Recorder::onRead(KiottyNetConnectionContext context, KiottyNetConnectionHandle connection, KiottyNetSpan data)
+    KiottyNetConnectionAction Recorder::onRead(KiottyNetConnectionContext context, KiottyNetConnectionHandle connection, KiottyNetSpan data, KiottyNetCode code)
     {
         Record entry = blank(Call::ON_READ);
         entry.connection_context = context;
         entry.handle = connection;
         entry.data.assign(data.data, data.length);
+        entry.code = code;
         entry.length = data.length;
         of(context).record(entry);
         return of(context).next();

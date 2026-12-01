@@ -580,6 +580,26 @@ TEST_F(HttpServerTest, MalformedRequestsGetTheirAutomaticStatus)
     }
 }
 
+TEST_F(HttpServerTest, LineLongerThanTheLimitIsNeverReadAsAWholeLine)
+{
+    create();
+    route(KIOTTY_NET_HTTP_METHOD_GET, "/health", onHealth);
+    start();
+    const std::string filler(64 * 1024, 'a');
+    const std::string requests[] = {
+        "GET /health?" + filler,
+        "GET /health HTTP/1.1\r\nX-Long: " + filler,
+    };
+    for (size_t i = 0; i < 2; ++i)
+    {
+        kiotty_test::LoopbackPeer peer;
+        connect(peer);
+        send(peer, requests[i]);
+        ASSERT_TRUE(waitDisconnects(i + 1)) << i;
+        EXPECT_EQ(KIOTTY_NET_CODE_PROTOCOL_ERROR, app.disconnectList()[i]) << i;
+    }
+}
+
 TEST_F(HttpServerTest, SlowHeadersCloseWithTimeout)
 {
     ASSERT_EQ(KIOTTY_NET_CODE_SUCCESS, KiottyNet_configureHttpTimeouts(&limits, 200, 15000));

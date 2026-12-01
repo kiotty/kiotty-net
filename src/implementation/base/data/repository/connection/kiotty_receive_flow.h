@@ -14,6 +14,12 @@
 
 namespace kiotty::net::implementation
 {
+    struct ReadData
+    {
+        KiottyNetSpan span;
+        KiottyNetCode code;
+    };
+
     class ReceiveFlow
     {
     public:
@@ -28,7 +34,7 @@ namespace kiotty::net::implementation
     private:
         using RefillResult = Result<size_t, KiottyNetCode>;
 
-        IoAction     deliver(KiottyNetSpan data, const Caller& caller);
+        IoAction     deliver(const ReadData& read, const Caller& caller);
         RefillResult refill();
         IoAction     refuse(KiottyNetCode code, const Caller& caller);
         StageBase&   stageFor(IoPurpose purpose);

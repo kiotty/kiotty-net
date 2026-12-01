@@ -116,8 +116,9 @@ namespace
         return KiottyNet_thenClose(KIOTTY_NET_CODE_PROTOCOL_ERROR);
     }
 
-    KiottyNetConnectionAction onRead(KiottyNetConnectionContext context, KiottyNetConnectionHandle connection, KiottyNetSpan data)
+    KiottyNetConnectionAction onRead(KiottyNetConnectionContext context, KiottyNetConnectionHandle connection, KiottyNetSpan data, KiottyNetCode code)
     {
+        (void)code;
         (void)connection;
         App& app = appOf(context);
         app.received.append(data.data, data.length);

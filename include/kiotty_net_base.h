@@ -56,7 +56,8 @@ typedef enum KiottyNetCode
     KIOTTY_NET_CODE_INVALID_ENCODING,
     KIOTTY_NET_CODE_PEER_NOT_READING,
     KIOTTY_NET_CODE_DATA_ARRIVED_WHILE_WRITING,
-    KIOTTY_NET_CODE_CANCELLED
+    KIOTTY_NET_CODE_CANCELLED,
+    KIOTTY_NET_CODE_DELIMITER_NOT_FOUND
 } KiottyNetCode;
 
 typedef struct KiottyNetResult
@@ -291,7 +292,7 @@ typedef struct KiottyNetConnectionEvent
     KiottyNetSpan                data;
     size_t                       length;
     KiottyNetConnectionStream    stream;
-    KiottyNetCode                reason;
+    KiottyNetCode                code;
 } KiottyNetConnectionEvent;
 
 typedef void*   KiottyNetAppContext;
@@ -362,7 +363,8 @@ typedef struct KiottyNetConnectionHandler
     KiottyNetConnectionAction (*onRead)(
         KiottyNetConnectionContext connection_context,
         KiottyNetConnectionHandle connection,
-        KiottyNetSpan data);
+        KiottyNetSpan data,
+        KiottyNetCode code);
     KiottyNetConnectionAction (*onWritten)(
         KiottyNetConnectionContext connection_context,
         KiottyNetConnectionHandle connection,

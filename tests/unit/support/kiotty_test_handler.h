@@ -61,7 +61,7 @@ namespace kiotty_test
 
         static KiottyNetConnectionDecision onConnected(KiottyNetAppContext app_context, KiottyNetConnectionInfo info);
         static KiottyNetConnectionAction   onReady(KiottyNetConnectionContext context, KiottyNetConnectionHandle connection);
-        static KiottyNetConnectionAction   onRead(KiottyNetConnectionContext context, KiottyNetConnectionHandle connection, KiottyNetSpan data);
+        static KiottyNetConnectionAction   onRead(KiottyNetConnectionContext context, KiottyNetConnectionHandle connection, KiottyNetSpan data, KiottyNetCode code);
         static KiottyNetConnectionAction   onWritten(KiottyNetConnectionContext context, KiottyNetConnectionHandle connection, size_t length);
         static KiottyNetConnectionAction   onTimeout(KiottyNetConnectionContext context, KiottyNetConnectionHandle connection);
         static void onWorkStarted(KiottyNetConnectionContext context, KiottyNetConnectionStream stream);

@@ -12,10 +12,11 @@ namespace kiotty::net::implementation
         return eventOf(KIOTTY_NET_CONNECTION_EVENT_TYPE_CONNECTED);
     }
 
-    KiottyNetConnectionEvent readEvent(KiottyNetSpan data)
+    KiottyNetConnectionEvent readEvent(KiottyNetSpan data, KiottyNetCode code)
     {
         KiottyNetConnectionEvent event = eventOf(KIOTTY_NET_CONNECTION_EVENT_TYPE_READ);
         event.data = data;
+        event.code = code;
         return event;
     }
 
@@ -41,7 +42,7 @@ namespace kiotty::net::implementation
     KiottyNetConnectionEvent closedEvent(KiottyNetCode reason)
     {
         KiottyNetConnectionEvent event = eventOf(KIOTTY_NET_CONNECTION_EVENT_TYPE_CLOSED);
-        event.reason = reason;
+        event.code = reason;
         return event;
     }
 

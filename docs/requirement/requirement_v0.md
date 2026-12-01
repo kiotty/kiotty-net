@@ -150,7 +150,7 @@ typedef enum KiottyNetCode {
     KIOTTY_NET_CODE_SUCCESS,
     KIOTTY_NET_CODE_PEER_CLOSED,          /* 상대가 FIN 을 보냄. notify / Stream 함수: 그 handle 의 연결이 이미 닫힘 */
     KIOTTY_NET_CODE_SOCKET_ERROR,         /* OS 소켓 에러 */
-    KIOTTY_NET_CODE_PROTOCOL_ERROR,       /* readUntil 의 max 안에 delimiter 가 없음, 프로토콜 파서 실패 */
+    KIOTTY_NET_CODE_PROTOCOL_ERROR,       /* 프로토콜 파서 실패 */
     KIOTTY_NET_CODE_REQUEST_TOO_LARGE,    /* read 요구 길이가 수신 Stage capacity 보다 큼 */
     KIOTTY_NET_CODE_UNHANDLED_EVENT,      /* StateMachine 표에 (state, event) 행이 없음 */
     KIOTTY_NET_CODE_ILLEGAL_TRANSITION,   /* StateMachine action 이 .to() 목록에 없는 상태로 감. release 빌드에서도 검사한다 */
@@ -175,7 +175,8 @@ typedef enum KiottyNetCode {
     KIOTTY_NET_CODE_INVALID_ENCODING,           /* 문자열 인자 (host, pipe 이름, 경로, password) 가 UTF-8 이 아님 */
     KIOTTY_NET_CODE_PEER_NOT_READING,           /* 상대가 읽지 않아 send_timeout 안에 송신이 끝나지 않음. onDisconnected 의 reason (4절) */
     KIOTTY_NET_CODE_DATA_ARRIVED_WHILE_WRITING, /* 동기 write 가 보내는 동안 상대 바이트가 와서 멈춤. bytes 만큼은 보냈고 온 바이트는 read 가 바로 준다 (A1, design_write_arrival_v0) */
-    KIOTTY_NET_CODE_CANCELLED                   /* KiottyNet_cancelStreamClient 로 취소됨. 연결은 그대로 (D2, design_peer_settings_and_cancel_v0) */
+    KIOTTY_NET_CODE_CANCELLED,                  /* KiottyNet_cancelStreamClient 로 취소됨. 연결은 그대로 (D2, design_peer_settings_and_cancel_v0) */
+    KIOTTY_NET_CODE_DELIMITER_NOT_FOUND         /* thenReadUntil: min(max, receive_capacity) 안에 delimiter 가 없음. 연결은 그대로, 받은 만큼을 onRead 가 준다 (2026-12-01) */
 } KiottyNetCode;
 ```
 
@@ -552,8 +553,8 @@ private:
 | action | 하는 일 | 완료 | timeout_milliseconds 가 재는 것 |
 |---|---|---|---|
 | `thenHold(timeout_milliseconds)` | 아무것도 걸지 않고 기다린다. notify 는 계속 나간다 | 없음 | 기다리는 한도 |
-| `thenRead(exact, timeout_milliseconds)` | 수신 Stage 에 정확히 exact 바이트가 모이면 | `onRead(data)`, `data.length == exact` | 조건이 찰 때까지 |
-| `thenReadUntil(delimiter, max, timeout_milliseconds)` | delimiter 가 나타나면. delimiter 는 1..4 바이트이며 Connection 안으로 복사된다 | `onRead(data)`, data 는 delimiter 를 포함 | 조건이 찰 때까지 |
+| `thenRead(exact, timeout_milliseconds)` | 수신 Stage 에 정확히 exact 바이트가 모이면 | `onRead(data, SUCCESS)`, `data.length == exact` | 조각을 받을 때마다 다시 잰다 |
+| `thenReadUntil(delimiter, max, timeout_milliseconds)` | delimiter 가 나타나면. delimiter 는 1..4 바이트이며 Connection 안으로 복사된다 | `onRead(data, SUCCESS)`, data 는 delimiter 를 포함. `min(max, receive_capacity)` 바이트 안에 없으면 `onRead(data, DELIMITER_NOT_FOUND)` (아래) | 조각을 받을 때마다 다시 잰다 |
 | `thenWrite(data, timeout_milliseconds)` | write lane 으로 복사하고 보낸다. return 한 뒤 data 는 버려도 된다. 그때 나가고 있는 notify 가 있으면 그 뒤에 나간다 | `onWritten(length)` | onWritten 까지 (notify 뒤에서 기다리는 시간 포함) |
 | `thenWork()` | 연결을 IO Thread 에서 떼어 Work 로 넘긴다 (아래) | `onWorkStarted(stream)` | 없음 |
 | `thenClose(reason)` | 닫는다 | `onDisconnected(reason)` 마지막 한 번 | 없음 |
@@ -561,9 +562,16 @@ private:
 
 action 을 받을 때의 거부 (연결은 닫히고 `onDisconnected(code)`)
 
-- `exact` 가 `receive_capacity` 보다 크면 `KIOTTY_NET_CODE_REQUEST_TOO_LARGE`. `max` 안에 delimiter 가 없으면 `KIOTTY_NET_CODE_PROTOCOL_ERROR`.
+- `exact` 가 `receive_capacity` 보다 크면 `KIOTTY_NET_CODE_REQUEST_TOO_LARGE`. `receive_capacity` 가 delimiter 보다 짧으면 `KIOTTY_NET_CODE_INVALID_ARGUMENT`.
 - write 와 thenCloseWith 의 data 가 `send_capacity` 보다 크면 `KIOTTY_NET_CODE_BUFFER_FULL`.
 - `exact == 0`, write 길이 0, delimiter 길이 0 또는 5 이상은 `onError(KIOTTY_NET_CODE_INVALID_ARGUMENT)` 뒤 닫는다.
+
+**delimiter 가 없을 때 (2026-12-01).** `thenReadUntil` 은 `min(max, receive_capacity)` 바이트 안에 delimiter 가 없으면 닫지 않고 `onRead(data, KIOTTY_NET_CODE_DELIMITER_NOT_FOUND)` 를 준다. `max` 는 한 줄이 아니라 한 조각의 상한이다.
+
+- 마지막 `delimiter 길이 - 1` 바이트는 언제나 수신 Stage 에 남는다. 다음 read 가 그것부터 준다. 그래서 갈라진 delimiter 도 다음 `thenReadUntil` 이 찾는다.
+- 이어 읽으려면 `thenReadUntil` 을, 그만두려면 `thenClose` / `thenCloseWith` 를 돌려준다. 줄 전체의 상한은 사용자가 센다. `onError` 는 오지 않는다.
+- 조각 뒤의 `SUCCESS` 는 delimiter 만 담을 수 있다. 빈 줄인지는 이어 붙인 전체로 본다.
+- StateMachine 에서는 READ 의 `event.code` 다. 보지 않으면 조각을 완성된 줄로 읽는다.
 
 **onTimeout 이 요청이 걸린 채로 올 때.** READ / READ_UNTIL / WRITE 의 timeout 은 그 요청이 아직 OS 에 걸려 있는 상태에서 온다. 이때 return 은 다음과 같이 받는다.
 
@@ -673,7 +681,7 @@ KiottyNetConnectionDecision KiottyNet_ignoreConnection(void);
 typedef struct KiottyNetConnectionHandler {
     KiottyNetConnectionDecision (*onConnected)   (KiottyNetAppContext app_context, KiottyNetConnectionInfo info);                                                       /* handle 은 아직 없다 */
     KiottyNetConnectionAction   (*onReady)       (KiottyNetConnectionContext connection_context, KiottyNetConnectionHandle connection);                                          /* handshake 뒤 (평문은 바로). 첫 action */
-    KiottyNetConnectionAction   (*onRead)        (KiottyNetConnectionContext connection_context, KiottyNetConnectionHandle connection, KiottyNetSpan data);                      /* data 는 수신 Stage. return 하면 무효 */
+    KiottyNetConnectionAction   (*onRead)        (KiottyNetConnectionContext connection_context, KiottyNetConnectionHandle connection, KiottyNetSpan data, KiottyNetCode code);  /* data 는 수신 Stage. return 하면 무효. code 는 SUCCESS 나 DELIMITER_NOT_FOUND */
     KiottyNetConnectionAction   (*onWritten)     (KiottyNetConnectionContext connection_context, KiottyNetConnectionHandle connection, size_t length);                           /* write 하나의 완료 */
     KiottyNetConnectionAction   (*onTimeout)     (KiottyNetConnectionContext connection_context, KiottyNetConnectionHandle connection);                                          /* action 의 timeout_milliseconds 만료 */
     void                        (*onWorkStarted) (KiottyNetConnectionContext connection_context, KiottyNetConnectionStream stream);                                       /* 이 순간부터 closeConnectionStream 까지 연결은 worker 의 것 */
@@ -747,8 +755,9 @@ void onDisconnected(KiottyNetAppContext ctx, KiottyNetConnectionContext session,
 }
 
 // 긴 작업 : onRead 에서 떼어내고, worker 가 Stream 으로 응답을 보낸 뒤 다음 action 을 돌려준다
-KiottyNetConnectionAction onRead(KiottyNetConnectionContext session, KiottyNetConnectionHandle, KiottyNetSpan data)
+KiottyNetConnectionAction onRead(KiottyNetConnectionContext session, KiottyNetConnectionHandle, KiottyNetSpan data, KiottyNetCode code)
 {
+    if (code == KIOTTY_NET_CODE_DELIMITER_NOT_FOUND) { return KiottyNet_thenClose(KIOTTY_NET_CODE_REQUEST_TOO_LARGE); }
     Session* s = static_cast<Session*>(session);
     s->request.assign(data.data, data.length);                       // return 하면 data 가 무효라 복사
     return KiottyNet_thenWork();
@@ -947,7 +956,7 @@ typedef struct KiottyNetConnectionEvent {
     KiottyNetSpan                data;           /* READ. return 하면 무효 */
     size_t                       length;         /* WRITTEN */
     KiottyNetConnectionStream    stream;         /* WORK_STARTED */
-    KiottyNetCode                reason;         /* CLOSED */
+    KiottyNetCode                code;           /* READ: SUCCESS 나 DELIMITER_NOT_FOUND. CLOSED: 닫힌 까닭 */
 } KiottyNetConnectionEvent;                      /* union 없이 순서대로 둔다 (수칙 5.7). type 이 아닌 필드는 0 */
 
 typedef struct KiottyNetTransition {

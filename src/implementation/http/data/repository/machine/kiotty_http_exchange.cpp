@@ -38,6 +38,11 @@ namespace kiotty::net::implementation
         return *static_cast<HttpSession*>(context);
     }
 
+    bool isPartialLine(const KiottyNetConnectionEvent& event)
+    {
+        return event.code == KIOTTY_NET_CODE_DELIMITER_NOT_FOUND;
+    }
+
     Span<const char> lineOf(KiottyNetSpan data)
     {
         const bool has_line_end = data.length >= LINE_END_SPAN.length;

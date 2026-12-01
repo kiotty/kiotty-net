@@ -96,8 +96,9 @@ namespace
         return KiottyNet_thenClose(KIOTTY_NET_CODE_PROTOCOL_ERROR);
     }
 
-    KiottyNetConnectionAction onRead(KiottyNetConnectionContext context, KiottyNetConnectionHandle connection, KiottyNetSpan data)
+    KiottyNetConnectionAction onRead(KiottyNetConnectionContext context, KiottyNetConnectionHandle connection, KiottyNetSpan data, KiottyNetCode code)
     {
+        (void)code;
         (void)connection;
         Slot& slot = *static_cast<Slot*>(context);
         App& app = *slot.app;
@@ -166,7 +167,7 @@ namespace
 
     KiottyNetTransition statefulRead(KiottyNetConnectionContext context, KiottyNetConnectionHandle connection, KiottyNetConnectionEvent event)
     {
-        return EchoNext::moveToNextState(EchoState::Writing, onRead(context, connection, event.data));
+        return EchoNext::moveToNextState(EchoState::Writing, onRead(context, connection, event.data, event.code));
     }
 
     KiottyNetTransition statefulWritten(KiottyNetConnectionContext, KiottyNetConnectionHandle, KiottyNetConnectionEvent)

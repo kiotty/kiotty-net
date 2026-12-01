@@ -136,8 +136,9 @@ namespace
         return KiottyNet_thenHold(0);
     }
 
-    KiottyNetConnectionAction onRead(KiottyNetConnectionContext context, KiottyNetConnectionHandle connection, KiottyNetSpan data)
+    KiottyNetConnectionAction onRead(KiottyNetConnectionContext context, KiottyNetConnectionHandle connection, KiottyNetSpan data, KiottyNetCode code)
     {
+        (void)code;
         (void)context;
         (void)connection;
         (void)data;

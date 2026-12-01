@@ -133,6 +133,7 @@ namespace kiotty::net::implementation
         KiottyNetTransition onRequestLine(Session context, Handle, Event event)
         {
             HttpSession& session = sessionOf(context);
+            if (isPartialLine(event)) { return closeWith(KIOTTY_NET_CODE_PROTOCOL_ERROR); }
             startHeaderClock(session);
             const KiottyNetHttpStatus status = session.request.takeRequestLine(lineOf(event.data));
             if (status != NO_ERROR_STATUS) { return reject(session, status); }
@@ -142,6 +143,7 @@ namespace kiotty::net::implementation
         KiottyNetTransition onHeaderLine(Session context, Handle, Event event)
         {
             HttpSession& session = sessionOf(context);
+            if (isPartialLine(event)) { return closeWith(KIOTTY_NET_CODE_PROTOCOL_ERROR); }
             const Span<const char> line = lineOf(event.data);
             if (line.empty()) { return afterHeaders(session); }
             const KiottyNetHttpStatus status = session.request.takeHeader(line);
@@ -157,6 +159,7 @@ namespace kiotty::net::implementation
         KiottyNetTransition onChunkSize(Session context, Handle, Event event)
         {
             HttpSession& session = sessionOf(context);
+            if (isPartialLine(event)) { return closeWith(KIOTTY_NET_CODE_PROTOCOL_ERROR); }
             const LengthResult size = parseChunkSize(lineOf(event.data));
             if (!size) { return reject(session, size.code); }
             if (size.value == 0) { return readLine(session, TRAILER, bodyTimeOf(session)); }
@@ -185,6 +188,7 @@ namespace kiotty::net::implementation
         KiottyNetTransition onTrailer(Session context, Handle, Event event)
         {
             HttpSession& session = sessionOf(context);
+            if (isPartialLine(event)) { return closeWith(KIOTTY_NET_CODE_PROTOCOL_ERROR); }
             if (lineOf(event.data).empty()) { return dispatch(session); }
             return readLine(session, TRAILER, bodyTimeOf(session));
         }
@@ -220,9 +224,9 @@ namespace kiotty::net::implementation
         {
             HttpSession& session = sessionOf(context);
             HttpUpgradeHandler* const upgrade = session.host.upgrade;
-            if (upgrade != nullptr) { upgrade->end(upgradeSessionOf(session), event.reason); }
+            if (upgrade != nullptr) { upgrade->end(upgradeSessionOf(session), event.code); }
             const KiottyNetAppContext app_context = session.host.app_context;
-            session.host.notices.reportDisconnected(app_context, session.info, event.reason);
+            session.host.notices.reportDisconnected(app_context, session.info, event.code);
             return Next::moveToNextState(CLOSING, thenHold(0));
         }
 

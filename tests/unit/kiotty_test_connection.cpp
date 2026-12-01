@@ -394,18 +394,51 @@ TEST(Connection, RefillCompactsSoTheReturnedReadHasWritableRoom)
     EXPECT_EQ(16u - 2u, room.first.length);
 }
 
-TEST(Connection, FullStageWithoutTheConditionReturnsCloseRequestTooLarge)
+TEST(Connection, ReadUntilDeliversWhatItHasWhenTheStageIsFullWithoutTheDelimiter)
 {
     Bench bench(limitsOf(16, 64, 64));
     net::Connection& connection = bench.open();
     bench.recorder.thenReadUntil("\r\n", 64, 0);
+    bench.recorder.thenReadUntil("\r\n", 64, 0);
+    bench.recorder.then(thenHold(0));
     net::IoAction read = bench.opened(connection);
-    net::IoAction closed = bench.deliver(connection, read, std::string(16, 'a'));
+    net::IoAction more = bench.deliver(connection, read, std::string(15, 'a') + "\r");
+    EXPECT_EQ(net::IoActionKind::READ_UNTIL, more.kind);
+    ASSERT_EQ(1u, bench.recorder.count(Call::ON_READ));
+    EXPECT_EQ(KIOTTY_NET_CODE_DELIMITER_NOT_FOUND, bench.recorder.last(Call::ON_READ).code);
+    EXPECT_EQ(std::string(15, 'a'), bench.recorder.last(Call::ON_READ).data);
+    bench.deliver(connection, more, "\n");
+    ASSERT_EQ(2u, bench.recorder.count(Call::ON_READ));
+    EXPECT_EQ(KIOTTY_NET_CODE_SUCCESS, bench.recorder.last(Call::ON_READ).code);
+    EXPECT_EQ("\r\n", bench.recorder.last(Call::ON_READ).data);
+    EXPECT_EQ(0u, bench.recorder.count(Call::ON_ERROR));
+    EXPECT_EQ(0u, bench.recorder.count(Call::ON_DISCONNECTED));
+}
+
+TEST(Connection, ReadUntilAlwaysKeepsOneByteLessThanTheDelimiter)
+{
+    Bench bench(limitsOf(16, 64, 64));
+    net::Connection& connection = bench.open();
+    bench.recorder.thenReadUntil("\r\n\r\n", 64, 0);
+    bench.recorder.then(thenRead(3, 0));
+    bench.recorder.then(thenHold(0));
+    net::IoAction read = bench.opened(connection);
+    bench.deliver(connection, read, "abcdefghijklmnop");
+    ASSERT_EQ(2u, bench.recorder.count(Call::ON_READ));
+    EXPECT_EQ("abcdefghijklm", bench.recorder.at(1).data);
+    EXPECT_EQ(KIOTTY_NET_CODE_DELIMITER_NOT_FOUND, bench.recorder.at(1).code);
+    EXPECT_EQ("nop", bench.recorder.at(2).data);
+    EXPECT_EQ(KIOTTY_NET_CODE_SUCCESS, bench.recorder.at(2).code);
+}
+
+TEST(Connection, ReadUntilWithReceiveCapacitySmallerThanTheDelimiterReturnsCloseInvalidArgument)
+{
+    Bench bench(limitsOf(1, 64, 64));
+    net::Connection& connection = bench.open();
+    bench.recorder.thenReadUntil("\r\n", 64, 0);
+    net::IoAction closed = bench.opened(connection);
     EXPECT_EQ(net::IoActionKind::CLOSE, closed.kind);
-    EXPECT_EQ(KIOTTY_NET_CODE_REQUEST_TOO_LARGE, closed.as.close.reason);
-    ASSERT_EQ(1u, bench.recorder.count(Call::ON_ERROR));
-    EXPECT_EQ(KIOTTY_NET_CODE_REQUEST_TOO_LARGE, bench.recorder.last(Call::ON_ERROR).code);
-    EXPECT_EQ(KIOTTY_NET_CODE_REQUEST_TOO_LARGE, bench.recorder.last(Call::ON_DISCONNECTED).code);
+    EXPECT_EQ(KIOTTY_NET_CODE_INVALID_ARGUMENT, closed.as.close.reason);
 }
 
 TEST(Connection, ReadExactLargerThanReceiveCapacityReturnsCloseRequestTooLarge)
@@ -462,17 +495,36 @@ TEST(Connection, ReadUntilDoesNotRescanBytesItAlreadyScanned)
     }
 }
 
-TEST(Connection, ReadUntilWithoutDelimiterWithinMaxReturnsCloseProtocolError)
+TEST(Connection, ReadUntilWithoutDelimiterWithinMaxDeliversPiecesUntilItIsFound)
 {
     Bench bench(smallLimits());
     net::Connection& connection = bench.open();
     bench.recorder.thenReadUntil("\r\n", 8, 0);
+    bench.recorder.thenReadUntil("\r\n", 8, 0);
+    bench.recorder.thenReadUntil("\r\n", 8, 0);
+    bench.recorder.then(thenHold(0));
+    net::IoAction read = bench.opened(connection);
+    bench.deliver(connection, read, "abcdefghijklmnop\r\n");
+    ASSERT_EQ(3u, bench.recorder.count(Call::ON_READ));
+    EXPECT_EQ("abcdefg", bench.recorder.at(1).data);
+    EXPECT_EQ(KIOTTY_NET_CODE_DELIMITER_NOT_FOUND, bench.recorder.at(1).code);
+    EXPECT_EQ("hijklmn", bench.recorder.at(2).data);
+    EXPECT_EQ(KIOTTY_NET_CODE_DELIMITER_NOT_FOUND, bench.recorder.at(2).code);
+    EXPECT_EQ("op\r\n", bench.recorder.at(3).data);
+    EXPECT_EQ(KIOTTY_NET_CODE_SUCCESS, bench.recorder.at(3).code);
+}
+
+TEST(Connection, ReadUntilWithoutDelimiterCanBeClosedByTheUser)
+{
+    Bench bench(smallLimits());
+    net::Connection& connection = bench.open();
+    bench.recorder.thenReadUntil("\r\n", 8, 0);
+    bench.recorder.then(thenClose(KIOTTY_NET_CODE_REQUEST_TOO_LARGE));
     net::IoAction read = bench.opened(connection);
     net::IoAction closed = bench.deliver(connection, read, "abcdefghi");
     EXPECT_EQ(net::IoActionKind::CLOSE, closed.kind);
-    EXPECT_EQ(KIOTTY_NET_CODE_PROTOCOL_ERROR, closed.as.close.reason);
-    EXPECT_EQ(KIOTTY_NET_CODE_PROTOCOL_ERROR, bench.recorder.last(Call::ON_DISCONNECTED).code);
-    EXPECT_EQ(0u, bench.recorder.count(Call::ON_READ));
+    EXPECT_EQ(KIOTTY_NET_CODE_REQUEST_TOO_LARGE, closed.as.close.reason);
+    EXPECT_EQ(0u, bench.recorder.count(Call::ON_ERROR));
 }
 
 namespace

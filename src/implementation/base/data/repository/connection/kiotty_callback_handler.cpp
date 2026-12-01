@@ -44,7 +44,7 @@ namespace kiotty::net::implementation
         case KIOTTY_NET_CONNECTION_EVENT_TYPE_CONNECTED:
             return _callbacks.onReady(context, caller.handle());
         case KIOTTY_NET_CONNECTION_EVENT_TYPE_READ:
-            return _callbacks.onRead(context, caller.handle(), event.data);
+            return _callbacks.onRead(context, caller.handle(), event.data, event.code);
         case KIOTTY_NET_CONNECTION_EVENT_TYPE_WRITTEN:
             return _callbacks.onWritten(context, caller.handle(), event.length);
         case KIOTTY_NET_CONNECTION_EVENT_TYPE_TIMEOUT:
@@ -74,7 +74,7 @@ namespace kiotty::net::implementation
     KiottyNetConnectionAction CallbackHandler::disconnect(const KiottyNetConnectionEvent& event,
                                                           const Caller& caller) const
     {
-        const KiottyNetCode reason = event.reason;
+        const KiottyNetCode reason = event.code;
         _callbacks.onDisconnected(_app_context, caller.context, reason);
         return typedActionOf(KIOTTY_NET_ACTION_TYPE_HOLD);
     }

@@ -41,6 +41,7 @@ namespace kiotty::net::implementation
         KiottyNetTransition        readReplyLine(WebSocketClientState& state, HttpState next);
         KiottyNetTransition        openClient(WebSocketClientState& state);
         SocketState&               clientSocketOf(WebSocketClientState& state);
+        bool                       isPartialLine(const KiottyNetConnectionEvent& event);
         Span<const char>           replyLineOf(KiottyNetSpan data);
         uint32_t                   replyTimeLeft(const WebSocketClientState& state);
         int32_t                    nextClientGeneration(int32_t generation);
@@ -113,6 +114,7 @@ namespace kiotty::net::implementation
         KiottyNetTransition onStatusLine(Session context, Handle, Event event)
         {
             WebSocketClientState& state = clientStateOf(context);
+            if (isPartialLine(event)) { return closeWith(KIOTTY_NET_CODE_PROTOCOL_ERROR); }
             const bool is_switching = isSwitchingLine(replyLineOf(event.data));
             if (!is_switching) { return closeWith(KIOTTY_NET_CODE_PROTOCOL_ERROR); }
             return readReplyLine(state, HEADER_LINE);
@@ -121,6 +123,7 @@ namespace kiotty::net::implementation
         KiottyNetTransition onResponseHeader(Session context, Handle, Event event)
         {
             WebSocketClientState& state = clientStateOf(context);
+            if (isPartialLine(event)) { return closeWith(KIOTTY_NET_CODE_PROTOCOL_ERROR); }
             const Span<const char> line = replyLineOf(event.data);
             if (line.empty()) { return openClient(state); }
             const KiottyNetCode stored = state.reply.takeHeader(line);
@@ -144,8 +147,8 @@ namespace kiotty::net::implementation
         {
             WebSocketClientState& state = clientStateOf(context);
             ClientUpgrade& upgrade = state.upgrade;
-            if (!clientSocketOf(state).is_open) { upgrade.failure = event.reason; }
-            endSocket(*state.handler, clientUpgradeOf(state), event.reason);
+            if (!clientSocketOf(state).is_open) { upgrade.failure = event.code; }
+            endSocket(*state.handler, clientUpgradeOf(state), event.code);
             return Next::moveToNextState(CLOSING, thenHold(0));
         }
 
@@ -189,6 +192,11 @@ namespace kiotty::net::implementation
         SocketState& clientSocketOf(WebSocketClientState& state)
         {
             return state.handler->socketAt(state.id.index);
+        }
+
+        bool isPartialLine(const KiottyNetConnectionEvent& event)
+        {
+            return event.code == KIOTTY_NET_CODE_DELIMITER_NOT_FOUND;
         }
 
         Span<const char> replyLineOf(KiottyNetSpan data)

@@ -130,8 +130,9 @@ namespace
         return net::thenClose(KIOTTY_NET_CODE_PROTOCOL_ERROR);
     }
 
-    KiottyNetConnectionAction onRead(KiottyNetConnectionContext context, KiottyNetConnectionHandle connection, KiottyNetSpan data)
+    KiottyNetConnectionAction onRead(KiottyNetConnectionContext context, KiottyNetConnectionHandle connection, KiottyNetSpan data, KiottyNetCode code)
     {
+        (void)code;
         (void)connection;
         Probe& probe = probeOf(context);
         probe.received.append(data.data, data.length);
@@ -625,8 +626,9 @@ namespace
         return net::thenRead(1, 0);
     }
 
-    KiottyNetConnectionAction onReentryRead(KiottyNetConnectionContext context, KiottyNetConnectionHandle connection, KiottyNetSpan data)
+    KiottyNetConnectionAction onReentryRead(KiottyNetConnectionContext context, KiottyNetConnectionHandle connection, KiottyNetSpan data, KiottyNetCode code)
     {
+        (void)code;
         (void)context;
         (void)connection;
         (void)data;

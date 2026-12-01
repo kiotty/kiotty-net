@@ -111,7 +111,8 @@ namespace health_check
         KiottyNetConnectionAction onRead(
             KiottyNetConnectionContext connection_context,
             KiottyNetConnectionHandle connection,
-            KiottyNetSpan data)
+            KiottyNetSpan data,
+            KiottyNetCode)
         {
             ClientState& state = *static_cast<ClientState*>(connection_context);
             if (state.phase == READ_BODY)

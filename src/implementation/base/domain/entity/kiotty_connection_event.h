@@ -7,7 +7,7 @@
 namespace kiotty::net::implementation
 {
     KiottyNetConnectionEvent connectedEvent();
-    KiottyNetConnectionEvent readEvent(KiottyNetSpan data);
+    KiottyNetConnectionEvent readEvent(KiottyNetSpan data, KiottyNetCode code);
     KiottyNetConnectionEvent writtenEvent(size_t length);
     KiottyNetConnectionEvent workStartedEvent(KiottyNetConnectionStream stream);
     KiottyNetConnectionEvent timeoutEvent();

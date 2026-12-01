@@ -82,8 +82,9 @@ namespace
         return KiottyNet_thenRead(MESSAGE_BYTES, 0);
     }
 
-    KiottyNetConnectionAction onRead(KiottyNetConnectionContext context, KiottyNetConnectionHandle connection, KiottyNetSpan data)
+    KiottyNetConnectionAction onRead(KiottyNetConnectionContext context, KiottyNetConnectionHandle connection, KiottyNetSpan data, KiottyNetCode code)
     {
+        (void)code;
         (void)connection;
         App& app = appOf(context);
         {

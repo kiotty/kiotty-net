@@ -166,8 +166,9 @@ namespace
         return probe.on_ready(probe);
     }
 
-    KiottyNetConnectionAction onRead(KiottyNetConnectionContext context, KiottyNetConnectionHandle connection, KiottyNetSpan data)
+    KiottyNetConnectionAction onRead(KiottyNetConnectionContext context, KiottyNetConnectionHandle connection, KiottyNetSpan data, KiottyNetCode code)
     {
+        (void)code;
         (void)connection;
         Probe& probe = probeOf(context);
         probe.marks.push_back(Mark::READ);

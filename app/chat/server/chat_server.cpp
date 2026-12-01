@@ -111,8 +111,13 @@ namespace
     KiottyNetConnectionAction onRead(
         KiottyNetConnectionContext connection_context,
         KiottyNetConnectionHandle,
-        KiottyNetSpan data)
+        KiottyNetSpan data,
+        KiottyNetCode code)
     {
+        if (code == KIOTTY_NET_CODE_DELIMITER_NOT_FOUND)
+        {
+            return KiottyNet_thenClose(KIOTTY_NET_CODE_REQUEST_TOO_LARGE);
+        }
         Peer& peer = *static_cast<Peer*>(connection_context);
         printLine("[" + std::to_string(peer.id) + "] " + trimLine(data));
         flushPending(peer);

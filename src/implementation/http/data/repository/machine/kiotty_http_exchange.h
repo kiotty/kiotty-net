@@ -12,6 +12,7 @@
 namespace kiotty::net::implementation
 {
     HttpSession&        sessionOf(KiottyNetConnectionContext context);
+    bool                isPartialLine(const KiottyNetConnectionEvent& event);
     Span<const char>    lineOf(KiottyNetSpan data);
     KiottyNetTransition beginExchange(HttpSession& session,
                                       KiottyNetConnectionHandle connection,

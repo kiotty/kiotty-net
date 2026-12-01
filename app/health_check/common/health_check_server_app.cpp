@@ -115,7 +115,8 @@ namespace health_check
         KiottyNetConnectionAction onRead(
             KiottyNetConnectionContext connection_context,
             KiottyNetConnectionHandle connection,
-            KiottyNetSpan data)
+            KiottyNetSpan data,
+            KiottyNetCode)
         {
             Session& session = *static_cast<Session*>(connection_context);
             if (session.phase == READ_BODY)

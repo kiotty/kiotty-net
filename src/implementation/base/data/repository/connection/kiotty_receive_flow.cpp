@@ -2,6 +2,7 @@
 
 #include "base/domain/entity/kiotty_connection_event.h"
 
+#include <algorithm>
 #include <cstring>
 
 namespace kiotty::net::implementation
@@ -10,7 +11,7 @@ namespace kiotty::net::implementation
     {
         const char* const STAGE_FULL_MESSAGE = "receive: stage is full before the read condition";
 
-        using ReadyResult = Result<KiottyNetSpan, KiottyNetCode>;
+        using ReadyResult = Result<ReadData, KiottyNetCode>;
 
         bool        isRead(const IoAction& action);
         IoAction    settled(const IoAction& action);
@@ -18,6 +19,7 @@ namespace kiotty::net::implementation
         ReadyResult exactly(const IoAction& action, StageBase& stage);
         ReadyResult until(IoAction& action, StageBase& stage);
         size_t      findDelimiter(const IoAction& action, Span<const char> scanned);
+        ReadyResult readyWith(const char* data, size_t length, KiottyNetCode code);
         ReadyResult nothingYet();
     }
 
@@ -33,7 +35,7 @@ namespace kiotty::net::implementation
         {
             const ReadyResult ready = satisfied(action, _receive);
             if (!ready) { return IoAction::close(ready.code); }
-            if (ready.value.length > 0)
+            if (ready.value.span.length > 0)
             {
                 action = deliver(ready.value, caller);
                 continue;
@@ -60,10 +62,11 @@ namespace kiotty::net::implementation
         stageFor(purpose).provider().commit(length);
     }
 
-    IoAction ReceiveFlow::deliver(KiottyNetSpan data, const Caller& caller)
+    IoAction ReceiveFlow::deliver(const ReadData& read, const Caller& caller)
     {
-        const KiottyNetConnectionAction next = caller.handler.dispatch(caller, readEvent(data));
-        _receive.consumer().commit(data.length);
+        const KiottyNetConnectionEvent event = readEvent(read.span, read.code);
+        const KiottyNetConnectionAction next = caller.handler.dispatch(caller, event);
+        _receive.consumer().commit(read.span.length);
         return caller.admit(next);
     }
 
@@ -148,25 +151,27 @@ namespace kiotty::net::implementation
             {
                 return nothingYet();
             }
-            return ReadyResult::success(KiottyNetSpan{ in.peek(), exact });
+            return readyWith(in.peek(), exact, KIOTTY_NET_CODE_SUCCESS);
         }
 
         ReadyResult until(IoAction& action, StageBase& stage)
         {
             const size_t length = action.as.read_until.length;
-            const size_t max = action.as.read_until.max;
-            if (length == 0) { return ReadyResult::failure(KIOTTY_NET_CODE_INVALID_ARGUMENT); }
+            const size_t limit = std::min(action.as.read_until.max, stage.capacity());
+            const bool is_invalid = length == 0 || limit < length;
+            if (is_invalid) { return ReadyResult::failure(KIOTTY_NET_CODE_INVALID_ARGUMENT); }
             StageBase::Consumer in = stage.consumer();
             const size_t readable = in.readable();
-            const Span<const char> scanned{ in.peek(), readable < max ? readable : max };
+            const Span<const char> scanned{ in.peek(), std::min(readable, limit) };
             const size_t position = findDelimiter(action, scanned);
             if (position + length <= scanned.length)
             {
-                return ReadyResult::success(KiottyNetSpan{ scanned.data, position + length });
+                return readyWith(scanned.data, position + length, KIOTTY_NET_CODE_SUCCESS);
             }
             action.as.read_until.scanned = position;
-            if (readable >= max) { return ReadyResult::failure(KIOTTY_NET_CODE_PROTOCOL_ERROR); }
-            return nothingYet();
+            const bool is_full = scanned.length == limit;
+            if (!is_full) { return nothingYet(); }
+            return readyWith(scanned.data, position, KIOTTY_NET_CODE_DELIMITER_NOT_FOUND);
         }
 
         size_t findDelimiter(const IoAction& action, Span<const char> scanned)
@@ -187,9 +192,14 @@ namespace kiotty::net::implementation
             return position;
         }
 
+        ReadyResult readyWith(const char* data, size_t length, KiottyNetCode code)
+        {
+            return ReadyResult::success(ReadData{ KiottyNetSpan{ data, length }, code });
+        }
+
         ReadyResult nothingYet()
         {
-            return ReadyResult::success(KiottyNetSpan{ nullptr, 0 });
+            return readyWith(nullptr, 0, KIOTTY_NET_CODE_SUCCESS);
         }
     }
 }

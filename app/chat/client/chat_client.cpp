@@ -51,8 +51,12 @@ namespace
         return nextRead();
     }
 
-    KiottyNetConnectionAction onRead(KiottyNetConnectionContext, KiottyNetConnectionHandle, KiottyNetSpan data)
+    KiottyNetConnectionAction onRead(KiottyNetConnectionContext, KiottyNetConnectionHandle, KiottyNetSpan data, KiottyNetCode code)
     {
+        if (code == KIOTTY_NET_CODE_DELIMITER_NOT_FOUND)
+        {
+            return KiottyNet_thenClose(KIOTTY_NET_CODE_REQUEST_TOO_LARGE);
+        }
         printLine("server: " + trimLine(data));
         return nextRead();
     }
