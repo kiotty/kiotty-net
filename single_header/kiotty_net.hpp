@@ -1,5 +1,5 @@
 /*
-    KiottyNet single header, generated from commit fecd252
+    KiottyNet single header, generated from commit v0.1.0-7-g9167519
     by tools/make_single_header.py. Do not edit; regenerate.
 
     Use
@@ -98,7 +98,8 @@ typedef enum KiottyNetCode
     KIOTTY_NET_CODE_INVALID_ENCODING,
     KIOTTY_NET_CODE_PEER_NOT_READING,
     KIOTTY_NET_CODE_DATA_ARRIVED_WHILE_WRITING,
-    KIOTTY_NET_CODE_CANCELLED
+    KIOTTY_NET_CODE_CANCELLED,
+    KIOTTY_NET_CODE_DELIMITER_NOT_FOUND
 } KiottyNetCode;
 
 typedef struct KiottyNetResult
@@ -333,7 +334,7 @@ typedef struct KiottyNetConnectionEvent
     KiottyNetSpan                data;
     size_t                       length;
     KiottyNetConnectionStream    stream;
-    KiottyNetCode                reason;
+    KiottyNetCode                code;
 } KiottyNetConnectionEvent;
 
 typedef void*   KiottyNetAppContext;
@@ -404,7 +405,8 @@ typedef struct KiottyNetConnectionHandler
     KiottyNetConnectionAction (*onRead)(
         KiottyNetConnectionContext connection_context,
         KiottyNetConnectionHandle connection,
-        KiottyNetSpan data);
+        KiottyNetSpan data,
+        KiottyNetCode code);
     KiottyNetConnectionAction (*onWritten)(
         KiottyNetConnectionContext connection_context,
         KiottyNetConnectionHandle connection,
@@ -434,6 +436,12 @@ KIOTTY_NET_API KiottyNetCode           KiottyNet_notifyConnection(
 
 KIOTTY_NET_API KiottyNetResult KiottyNet_readConnectionStream(
     KiottyNetConnectionStream stream,
+    void* buffer,
+    size_t length,
+    uint32_t timeout_milliseconds);
+KIOTTY_NET_API KiottyNetResult KiottyNet_readConnectionStreamUntil(
+    KiottyNetConnectionStream stream,
+    KiottyNetSpan delimiter,
     void* buffer,
     size_t length,
     uint32_t timeout_milliseconds);
@@ -490,6 +498,12 @@ KIOTTY_NET_API KiottyNetCode KiottyNet_cancelStreamClient(
     KiottyNetStreamClientHandle client);
 KIOTTY_NET_API KiottyNetResult             KiottyNet_readStreamClient(
     KiottyNetStreamClientHandle client,
+    void* buffer,
+    size_t length,
+    uint32_t timeout_milliseconds);
+KIOTTY_NET_API KiottyNetResult             KiottyNet_readStreamClientUntil(
+    KiottyNetStreamClientHandle client,
+    KiottyNetSpan delimiter,
     void* buffer,
     size_t length,
     uint32_t timeout_milliseconds);
@@ -793,6 +807,11 @@ public:
     KiottyNet_ConnectionStream& operator=(const KiottyNet_ConnectionStream&) = delete;
 
     KiottyNetResult read(void* buffer, size_t length, uint32_t timeout_milliseconds);
+    KiottyNetResult readUntil(
+        KiottyNetSpan delimiter,
+        void* buffer,
+        size_t length,
+        uint32_t timeout_milliseconds);
     KiottyNetResult write(KiottyNetSpan data, uint32_t timeout_milliseconds);
     KiottyNetCode   writeFile(
         const char* path,
@@ -848,6 +867,11 @@ public:
     void            disconnect();
     KiottyNetCode   cancel();
     KiottyNetResult read(void* buffer, size_t length, uint32_t timeout_milliseconds);
+    KiottyNetResult readUntil(
+        KiottyNetSpan delimiter,
+        void* buffer,
+        size_t length,
+        uint32_t timeout_milliseconds);
     KiottyNetResult write(KiottyNetSpan data, uint32_t timeout_milliseconds);
 
 private:
@@ -1252,6 +1276,15 @@ inline KiottyNetResult KiottyNet_ConnectionStream::read(
     return KiottyNet_readConnectionStream(_stream, buffer, length, timeout_milliseconds);
 }
 
+inline KiottyNetResult KiottyNet_ConnectionStream::readUntil(
+    KiottyNetSpan delimiter,
+    void* buffer,
+    size_t length,
+    uint32_t timeout_milliseconds)
+{
+    return KiottyNet_readConnectionStreamUntil(_stream, delimiter, buffer, length, timeout_milliseconds);
+}
+
 inline KiottyNetResult KiottyNet_ConnectionStream::write(
     KiottyNetSpan data,
     uint32_t timeout_milliseconds)
@@ -1426,6 +1459,15 @@ inline KiottyNetResult KiottyNet_StreamClient::read(
     uint32_t timeout_milliseconds)
 {
     return KiottyNet_readStreamClient(_handle.get(), buffer, length, timeout_milliseconds);
+}
+
+inline KiottyNetResult KiottyNet_StreamClient::readUntil(
+    KiottyNetSpan delimiter,
+    void* buffer,
+    size_t length,
+    uint32_t timeout_milliseconds)
+{
+    return KiottyNet_readStreamClientUntil(_handle.get(), delimiter, buffer, length, timeout_milliseconds);
 }
 
 inline KiottyNetResult KiottyNet_StreamClient::write(
@@ -4670,6 +4712,21 @@ namespace kiotty::net::implementation
 #ifndef KIOTTY_NET_INTERNAL_BASE_DOMAIN_ENTITY_IO_ACTION_H
 #define KIOTTY_NET_INTERNAL_BASE_DOMAIN_ENTITY_IO_ACTION_H
 
+#ifndef KIOTTY_NET_INTERNAL_CORE_DELIMITER_H
+#define KIOTTY_NET_INTERNAL_CORE_DELIMITER_H
+
+#include <cstddef>
+
+namespace kiotty::net::implementation
+{
+    inline constexpr size_t MAX_DELIMITER_BYTES = 4;
+
+    bool   isValidDelimiter(Span<const char> delimiter, size_t max);
+    size_t findDelimiter(Span<const char> bytes, Span<const char> delimiter, size_t from);
+}
+
+#endif
+
 #include <cstddef>
 #include <cstdint>
 
@@ -4697,7 +4754,7 @@ namespace kiotty::net::implementation
 
     struct IoAction
     {
-        static constexpr size_t MAX_DELIMITER_LENGTH = 4;
+        static constexpr size_t MAX_DELIMITER_LENGTH = MAX_DELIMITER_BYTES;
 
         union
         {
@@ -6041,6 +6098,12 @@ namespace kiotty::net::implementation
 
 namespace kiotty::net::implementation
 {
+    struct ReadData
+    {
+        KiottyNetSpan span;
+        KiottyNetCode code;
+    };
+
     class ReceiveFlow
     {
     public:
@@ -6055,7 +6118,7 @@ namespace kiotty::net::implementation
     private:
         using RefillResult = Result<size_t, KiottyNetCode>;
 
-        IoAction     deliver(KiottyNetSpan data, const Caller& caller);
+        IoAction     deliver(const ReadData& read, const Caller& caller);
         RefillResult refill();
         IoAction     refuse(KiottyNetCode code, const Caller& caller);
         StageBase&   stageFor(IoPurpose purpose);
@@ -6309,8 +6372,13 @@ namespace kiotty::net::implementation
 
 namespace kiotty::net::implementation
 {
-    using LineResult = Result<Span<const char>, KiottyNetCode>;
     using StagedResult = Result<Span<const char>, KiottyNetCode>;
+
+    struct StagedPiece
+    {
+        Span<const char> data;
+        KiottyNetCode    code;
+    };
 
     class ConnectionStream
     {
@@ -6383,7 +6451,11 @@ namespace kiotty::net::implementation
         ArrivalWatch  _watch;
     };
 
-    LineResult readLine(ConnectionStream stream, uint32_t timeout_milliseconds);
+    KiottyNetResult readUntil(ConnectionStream stream,
+                              Span<char> buffer,
+                              Span<const char> delimiter,
+                              uint32_t timeout_milliseconds);
+    StagedPiece     readLine(ConnectionStream stream, uint32_t timeout_milliseconds);
 }
 
 #endif
@@ -7115,6 +7187,10 @@ namespace kiotty::net::implementation
         KiottyNetCode   notify(int64_t id, KiottyNetSpan data);
         KiottyNetCode   notify(int64_t id, Span<const KiottyNetSpan> pieces);
         KiottyNetResult readStream(int64_t id, Span<char> buffer, uint32_t timeout_milliseconds);
+        KiottyNetResult readStreamUntil(int64_t id,
+                                        Span<char> buffer,
+                                        Span<const char> delimiter,
+                                        uint32_t timeout_milliseconds);
         KiottyNetResult writeStream(int64_t id, KiottyNetSpan data, uint32_t timeout_milliseconds);
         KiottyNetCode   writeStreamFile(int64_t id,
                                         Span<const char> path,
@@ -7156,6 +7232,11 @@ struct KiottyNetEndpoint
     virtual KiottyNetResult         readStream(int64_t id,
                                                kiotty::net::implementation::Span<char> buffer,
                                                uint32_t timeout_milliseconds) = 0;
+    virtual KiottyNetResult         readStreamUntil(
+        int64_t id,
+        kiotty::net::implementation::Span<char> buffer,
+        kiotty::net::implementation::Span<const char> delimiter,
+        uint32_t timeout_milliseconds) = 0;
     virtual KiottyNetResult         writeStream(int64_t id,
                                                 KiottyNetSpan data,
                                                 uint32_t timeout_milliseconds) = 0;
@@ -7348,6 +7429,10 @@ namespace kiotty::net::implementation
         KiottyNetResult         readStream(int64_t id,
                                            Span<char> buffer,
                                            uint32_t timeout_milliseconds) override;
+        KiottyNetResult         readStreamUntil(int64_t id,
+                                                Span<char> buffer,
+                                                Span<const char> delimiter,
+                                                uint32_t timeout_milliseconds) override;
         KiottyNetResult         writeStream(int64_t id,
                                             KiottyNetSpan data,
                                             uint32_t timeout_milliseconds) override;
@@ -7462,6 +7547,10 @@ namespace kiotty::net::implementation
         KiottyNetResult         readStream(int64_t id,
                                            Span<char> buffer,
                                            uint32_t timeout_milliseconds) override;
+        KiottyNetResult         readStreamUntil(int64_t id,
+                                                Span<char> buffer,
+                                                Span<const char> delimiter,
+                                                uint32_t timeout_milliseconds) override;
         KiottyNetResult         writeStream(int64_t id,
                                             KiottyNetSpan data,
                                             uint32_t timeout_milliseconds) override;
@@ -7506,6 +7595,10 @@ namespace kiotty::net::implementation
     KiottyNetResult readStreamClient(StreamClient& client,
                                      Span<char> buffer,
                                      uint32_t timeout_milliseconds);
+    KiottyNetResult readStreamClientUntil(StreamClient& client,
+                                          Span<char> buffer,
+                                          Span<const char> delimiter,
+                                          uint32_t timeout_milliseconds);
     KiottyNetResult writeStreamClient(StreamClient& client,
                                       KiottyNetSpan data,
                                       uint32_t timeout_milliseconds);
@@ -7636,6 +7729,10 @@ namespace kiotty::net::implementation
         KiottyNetResult         readStream(int64_t id,
                                            Span<char> buffer,
                                            uint32_t timeout_milliseconds) override;
+        KiottyNetResult         readStreamUntil(int64_t id,
+                                                Span<char> buffer,
+                                                Span<const char> delimiter,
+                                                uint32_t timeout_milliseconds) override;
         KiottyNetResult         writeStream(int64_t id,
                                             KiottyNetSpan data,
                                             uint32_t timeout_milliseconds) override;
@@ -8019,30 +8116,56 @@ namespace kiotty::net::implementation
 }
 
 #endif
+#ifndef KIOTTY_NET_INTERNAL_HTTP_DOMAIN_ENTITY_HTTP_LINE_PIECE_H
+#define KIOTTY_NET_INTERNAL_HTTP_DOMAIN_ENTITY_HTTP_LINE_PIECE_H
+
+#include <cstdint>
+
+namespace kiotty::net::implementation
+{
+    struct LinePiece
+    {
+        Span<const char> text;
+        bool             is_line_end;
+    };
+
+    enum class LineStep : uint8_t
+    {
+        MORE,
+        TAKEN,
+        BLANK
+    };
+}
+
+#endif
 
 #include <cstddef>
 #include <cstdint>
 
 namespace kiotty::net::implementation
 {
+    using ReplyLineResult = Result<LineStep, KiottyNetCode>;
+
     class HttpReplyStore
     {
     public:
         HttpReplyStore(Span<char> header_buffer, Span<KiottyNetHttpHeader> headers);
 
         void                            begin();
-        KiottyNetCode                   takeStatusLine(Span<const char> line);
-        KiottyNetCode                   takeHeader(Span<const char> line);
+        ReplyLineResult                 takeStatusLine(const LinePiece& piece);
+        ReplyLineResult                 takeHeader(const LinePiece& piece);
         ReplyFramingResult              finish(KiottyNetHttpMethod method) const;
-        int32_t                         status() const;
+        StatusLine                      statusLine() const;
         Span<const KiottyNetHttpHeader> headers() const;
 
     private:
-        Span<char> claimHeaderRoom(Span<const char> line);
+        bool             keepPiece(Span<const char> text);
+        Span<const char> closeLine();
 
         Span<char>                _header_buffer;
         Span<KiottyNetHttpHeader> _headers;
         size_t                    _header_length;
+        size_t                    _line_length;
         size_t                    _header_count;
         StatusLine                _status_line;
     };
@@ -9261,6 +9384,7 @@ namespace kiotty::net::implementation
 {
     inline constexpr KiottyNetHttpStatus NO_ERROR_STATUS = static_cast<KiottyNetHttpStatus>(0);
 
+    using LineStepResult = Result<LineStep, KiottyNetHttpStatus>;
     using AppendedBodyResult = Result<Span<char>, KiottyNetHttpStatus>;
     using RequestFramingResult = Result<RequestFraming, KiottyNetHttpStatus>;
 
@@ -9272,21 +9396,23 @@ namespace kiotty::net::implementation
                          Span<char> body_buffer);
 
         void                        begin(KiottyNetConnectionHandle connection);
-        KiottyNetHttpStatus         takeRequestLine(Span<const char> line);
-        KiottyNetHttpStatus         takeHeader(Span<const char> line);
+        LineStepResult              takeRequestLine(const LinePiece& piece);
+        LineStepResult              takeHeader(const LinePiece& piece);
         RequestFramingResult        finishHeaders();
         AppendedBodyResult          appendBody(Span<const char> data);
         const KiottyNetHttpRequest& request() const;
         Span<char>                  bodyArea() const;
 
     private:
-        Span<char> claimHeaderRoom(Span<const char> line);
+        bool             keepPiece(Span<const char> text);
+        Span<const char> closeLine();
 
         KiottyNetHttpRequest      _request;
         Span<char>                _header_buffer;
         Span<KiottyNetHttpHeader> _headers;
         Span<char>                _body_buffer;
         size_t                    _header_length;
+        size_t                    _line_length;
         HttpVersion               _version;
     };
 }
@@ -10383,6 +10509,18 @@ KiottyNetResult KiottyNet_readConnectionStream(KiottyNetConnectionStream stream,
     return stream.owner->readStream(stream.id, target, timeout_milliseconds);
 }
 
+KiottyNetResult KiottyNet_readConnectionStreamUntil(KiottyNetConnectionStream stream,
+                                                    KiottyNetSpan delimiter,
+                                                    void* buffer,
+                                                    size_t length,
+                                                    uint32_t timeout_milliseconds)
+{
+    if (stream.owner == nullptr || !isUsable(buffer, length)) { return invalidResult(); }
+    const net::Span<char> target{ static_cast<char*>(buffer), length };
+    const net::Span<const char> end{ delimiter.data, delimiter.length };
+    return stream.owner->readStreamUntil(stream.id, target, end, timeout_milliseconds);
+}
+
 KiottyNetResult KiottyNet_writeConnectionStream(KiottyNetConnectionStream stream,
                                                 KiottyNetSpan data,
                                                 uint32_t timeout_milliseconds)
@@ -10491,6 +10629,18 @@ KiottyNetResult KiottyNet_readStreamClient(KiottyNetStreamClientHandle client,
     if (client == nullptr || !isUsable(buffer, length)) { return invalidResult(); }
     const net::Span<char> target{ static_cast<char*>(buffer), length };
     return net::readStreamClient(*client, target, timeout_milliseconds);
+}
+
+KiottyNetResult KiottyNet_readStreamClientUntil(KiottyNetStreamClientHandle client,
+                                                KiottyNetSpan delimiter,
+                                                void* buffer,
+                                                size_t length,
+                                                uint32_t timeout_milliseconds)
+{
+    if (client == nullptr || !isUsable(buffer, length)) { return invalidResult(); }
+    const net::Span<char> target{ static_cast<char*>(buffer), length };
+    const net::Span<const char> end{ delimiter.data, delimiter.length };
+    return net::readStreamClientUntil(*client, target, end, timeout_milliseconds);
 }
 
 KiottyNetResult KiottyNet_writeStreamClient(KiottyNetStreamClientHandle client,
@@ -11817,6 +11967,31 @@ namespace kiotty::net::implementation
     }
 }
 
+#include <cstring>
+
+namespace kiotty::net::implementation
+{
+    bool isValidDelimiter(Span<const char> delimiter, size_t max)
+    {
+        if (delimiter.data == nullptr) { return false; }
+        const bool is_sized = delimiter.length > 0 && delimiter.length <= MAX_DELIMITER_BYTES;
+        return is_sized && max >= delimiter.length;
+    }
+
+    size_t findDelimiter(Span<const char> bytes, Span<const char> delimiter, size_t from)
+    {
+        size_t position = from;
+        while (position + delimiter.length <= bytes.length)
+        {
+            const char* candidate = bytes.data + position;
+            const int compared = std::memcmp(candidate, delimiter.data, delimiter.length);
+            if (compared == 0) { return position; }
+            position += 1;
+        }
+        return position;
+    }
+}
+
 #include <cassert>
 #include <cstring>
 
@@ -12341,7 +12516,7 @@ namespace kiotty::net::implementation
 namespace kiotty::net::implementation
 {
     KiottyNetConnectionEvent connectedEvent();
-    KiottyNetConnectionEvent readEvent(KiottyNetSpan data);
+    KiottyNetConnectionEvent readEvent(KiottyNetSpan data, KiottyNetCode code);
     KiottyNetConnectionEvent writtenEvent(size_t length);
     KiottyNetConnectionEvent workStartedEvent(KiottyNetConnectionStream stream);
     KiottyNetConnectionEvent timeoutEvent();
@@ -12362,10 +12537,11 @@ namespace kiotty::net::implementation
         return eventOf(KIOTTY_NET_CONNECTION_EVENT_TYPE_CONNECTED);
     }
 
-    KiottyNetConnectionEvent readEvent(KiottyNetSpan data)
+    KiottyNetConnectionEvent readEvent(KiottyNetSpan data, KiottyNetCode code)
     {
         KiottyNetConnectionEvent event = eventOf(KIOTTY_NET_CONNECTION_EVENT_TYPE_READ);
         event.data = data;
+        event.code = code;
         return event;
     }
 
@@ -12391,7 +12567,7 @@ namespace kiotty::net::implementation
     KiottyNetConnectionEvent closedEvent(KiottyNetCode reason)
     {
         KiottyNetConnectionEvent event = eventOf(KIOTTY_NET_CONNECTION_EVENT_TYPE_CLOSED);
-        event.reason = reason;
+        event.code = reason;
         return event;
     }
 
@@ -19882,13 +20058,25 @@ namespace kiotty::net::implementation
     }
 }
 
+#include <algorithm>
+#include <limits>
+
 namespace kiotty::net::implementation
 {
     namespace
     {
+        constexpr size_t           WHOLE_STAGE = std::numeric_limits<size_t>::max();
+        constexpr Span<const char> LINE_FEED_SPAN{ &LINE_FEED, 1 };
+
+        StagedPiece      peekUntil(ConnectionStream& stream,
+                                   Span<const char> delimiter,
+                                   size_t max,
+                                   uint32_t timeout_milliseconds);
+        StagedPiece      unfoundPiece(Span<const char> view, size_t delimiter_length);
+        StagedPiece      failedPiece(KiottyNetCode code);
         Span<const char> stagedOf(StageBase& stage);
-        size_t           findLineFeed(Span<const char> staged, size_t from);
-        Span<const char> lineBefore(Span<const char> staged, size_t line_feed);
+        Span<const char> lineIn(Span<const char> piece);
+        Span<const char> beforeReturn(Span<const char> piece);
     }
 
     StagedResult ConnectionStream::peek(size_t wanted, uint32_t timeout_milliseconds)
@@ -19932,47 +20120,96 @@ namespace kiotty::net::implementation
         }
     }
 
-    LineResult readLine(ConnectionStream stream, uint32_t timeout_milliseconds)
+    KiottyNetResult readUntil(ConnectionStream stream,
+                              Span<char> buffer,
+                              Span<const char> delimiter,
+                              uint32_t timeout_milliseconds)
     {
-        const Deadline deadline(timeout_milliseconds);
-        size_t searched = 0;
-        for (;;)
+        const bool is_missing = buffer.data == nullptr;
+        const bool is_valid = isValidDelimiter(delimiter, buffer.length);
+        if (is_missing || !is_valid) { return resultOf(0, KIOTTY_NET_CODE_INVALID_ARGUMENT); }
+        const uint32_t timeout = timeout_milliseconds;
+        const StagedPiece piece = peekUntil(stream, delimiter, buffer.length, timeout);
+        (void)buffer.copyFrom(piece.data);
+        stream.consume(piece.data.length);
+        return resultOf(piece.data.length, piece.code);
+    }
+
+    StagedPiece readLine(ConnectionStream stream, uint32_t timeout_milliseconds)
+    {
+        const uint32_t timeout = timeout_milliseconds;
+        const StagedPiece piece = peekUntil(stream, LINE_FEED_SPAN, WHOLE_STAGE, timeout);
+        if (piece.code == KIOTTY_NET_CODE_SUCCESS)
         {
-            if (deadline.expired()) { return LineResult::failure(KIOTTY_NET_CODE_TIMEOUT); }
-            const StagedResult staged = stream.peek(searched + 1, deadline.bound(0));
-            if (!staged) { return LineResult::failure(staged.code); }
-            const size_t line_feed = findLineFeed(staged.value, searched);
-            if (line_feed < staged.value.length)
-            {
-                stream.consume(line_feed + 1);
-                return LineResult::success(lineBefore(staged.value, line_feed));
-            }
-            searched = staged.value.length;
+            stream.consume(piece.data.length);
+            return StagedPiece{ lineIn(piece.data), piece.code };
         }
+        const Span<const char> part = beforeReturn(piece.data);
+        const bool is_part = piece.code == KIOTTY_NET_CODE_DELIMITER_NOT_FOUND;
+        if (is_part && part.empty()) { return failedPiece(KIOTTY_NET_CODE_BUFFER_FULL); }
+        stream.consume(part.length);
+        return StagedPiece{ part, piece.code };
     }
 
     namespace
     {
+        StagedPiece peekUntil(ConnectionStream& stream,
+                              Span<const char> delimiter,
+                              size_t max,
+                              uint32_t timeout_milliseconds)
+        {
+            const Deadline deadline(timeout_milliseconds);
+            size_t wanted = delimiter.length;
+            size_t position = 0;
+            for (;;)
+            {
+                if (deadline.expired()) { return failedPiece(KIOTTY_NET_CODE_TIMEOUT); }
+                const StagedResult received = stream.peek(wanted, deadline.bound(0));
+                const bool is_stage_full = received.code == KIOTTY_NET_CODE_BUFFER_FULL;
+                if (!received && !is_stage_full) { return failedPiece(received.code); }
+                const StagedResult staged = stream.peek(0, 0);
+                const char* data = staged.value.data;
+                const Span<const char> view{ data, std::min(staged.value.length, max) };
+                position = findDelimiter(view, delimiter, position);
+                const size_t end = position + delimiter.length;
+                const bool is_found = end <= view.length;
+                if (is_found) { return StagedPiece{ { data, end }, KIOTTY_NET_CODE_SUCCESS }; }
+                const bool is_full = is_stage_full || view.length == max;
+                if (is_full) { return unfoundPiece(view, delimiter.length); }
+                wanted = view.length + 1;
+            }
+        }
+
+        StagedPiece unfoundPiece(Span<const char> view, size_t delimiter_length)
+        {
+            const bool is_too_small = view.length < delimiter_length;
+            if (is_too_small) { return failedPiece(KIOTTY_NET_CODE_INVALID_ARGUMENT); }
+            const size_t length = view.length - delimiter_length + 1;
+            return StagedPiece{ { view.data, length }, KIOTTY_NET_CODE_DELIMITER_NOT_FOUND };
+        }
+
+        StagedPiece failedPiece(KiottyNetCode code)
+        {
+            return StagedPiece{ { nullptr, 0 }, code };
+        }
+
         Span<const char> stagedOf(StageBase& stage)
         {
             StageBase::Consumer consumer = stage.consumer();
             return Span<const char>{ consumer.peek(), consumer.readable() };
         }
 
-        size_t findLineFeed(Span<const char> staged, size_t from)
+        Span<const char> beforeReturn(Span<const char> piece)
         {
-            for (size_t i = from; i < staged.length; ++i)
-            {
-                if (staged[i] == LINE_FEED) { return i; }
-            }
-            return staged.length;
+            const bool has_return = piece.length > 0 && piece[piece.length - 1] == CARRIAGE_RETURN;
+            const size_t length = has_return ? piece.length - 1 : piece.length;
+            return Span<const char>{ piece.data, length };
         }
 
-        Span<const char> lineBefore(Span<const char> staged, size_t line_feed)
+        Span<const char> lineIn(Span<const char> piece)
         {
-            const bool has_return = line_feed > 0 && staged[line_feed - 1] == CARRIAGE_RETURN;
-            const size_t length = has_return ? line_feed - 1 : line_feed;
-            return Span<const char>{ staged.data, length };
+            const size_t line_feed = piece.length - 1;
+            return beforeReturn(Span<const char>{ piece.data, line_feed });
         }
     }
 }
@@ -20717,7 +20954,6 @@ namespace kiotty::net::implementation
         AdoptResult adoptReadUntil(const KiottyNetConnectionAction& returned);
         AdoptResult adoptWrite(const KiottyNetConnectionAction& returned, StageBase& send);
         AdoptResult adoptClose(const KiottyNetConnectionAction& returned, StageBase& send);
-        bool        isValidDelimiter(KiottyNetSpan delimiter, size_t max);
         bool        isValidWrite(KiottyNetSpan data);
     }
 
@@ -20751,7 +20987,8 @@ namespace kiotty::net::implementation
 
         AdoptResult adoptReadUntil(const KiottyNetConnectionAction& returned)
         {
-            const KiottyNetSpan delimiter = returned.delimiter;
+            const KiottyNetSpan given = returned.delimiter;
+            const Span<const char> delimiter{ given.data, given.length };
             const bool valid = isValidDelimiter(delimiter, returned.max);
             if (!valid) { return AdoptResult::failure(KIOTTY_NET_CODE_INVALID_ARGUMENT); }
             return AdoptResult::success(IoAction::from(returned));
@@ -20775,19 +21012,6 @@ namespace kiotty::net::implementation
             const KiottyNetCode staged = Sender::stage(send, returned.data);
             if (staged != KIOTTY_NET_CODE_SUCCESS) { return AdoptResult::failure(staged); }
             return AdoptResult::success(IoAction::closeAfterSend(returned.reason));
-        }
-
-        bool isValidDelimiter(KiottyNetSpan delimiter, size_t max)
-        {
-            if (delimiter.data == nullptr)
-            {
-                return false;
-            }
-            if (delimiter.length == 0 || delimiter.length > IoAction::MAX_DELIMITER_LENGTH)
-            {
-                return false;
-            }
-            return max >= delimiter.length;
         }
 
         bool isValidWrite(KiottyNetSpan data)
@@ -20839,7 +21063,7 @@ namespace kiotty::net::implementation
         case KIOTTY_NET_CONNECTION_EVENT_TYPE_CONNECTED:
             return _callbacks.onReady(context, caller.handle());
         case KIOTTY_NET_CONNECTION_EVENT_TYPE_READ:
-            return _callbacks.onRead(context, caller.handle(), event.data);
+            return _callbacks.onRead(context, caller.handle(), event.data, event.code);
         case KIOTTY_NET_CONNECTION_EVENT_TYPE_WRITTEN:
             return _callbacks.onWritten(context, caller.handle(), event.length);
         case KIOTTY_NET_CONNECTION_EVENT_TYPE_TIMEOUT:
@@ -20869,7 +21093,7 @@ namespace kiotty::net::implementation
     KiottyNetConnectionAction CallbackHandler::disconnect(const KiottyNetConnectionEvent& event,
                                                           const Caller& caller) const
     {
-        const KiottyNetCode reason = event.reason;
+        const KiottyNetCode reason = event.code;
         _callbacks.onDisconnected(_app_context, caller.context, reason);
         return typedActionOf(KIOTTY_NET_ACTION_TYPE_HOLD);
     }
@@ -20922,7 +21146,7 @@ namespace kiotty::net::implementation
     }
 }
 
-#include <cstring>
+#include <algorithm>
 
 namespace kiotty::net::implementation
 {
@@ -20930,14 +21154,14 @@ namespace kiotty::net::implementation
     {
         const char* const STAGE_FULL_MESSAGE = "receive: stage is full before the read condition";
 
-        using ReadyResult = Result<KiottyNetSpan, KiottyNetCode>;
+        using ReadyResult = Result<ReadData, KiottyNetCode>;
 
         bool        isRead(const IoAction& action);
         IoAction    settled(const IoAction& action);
         ReadyResult satisfied(IoAction& action, StageBase& stage);
         ReadyResult exactly(const IoAction& action, StageBase& stage);
         ReadyResult until(IoAction& action, StageBase& stage);
-        size_t      findDelimiter(const IoAction& action, Span<const char> scanned);
+        ReadyResult readyWith(const char* data, size_t length, KiottyNetCode code);
         ReadyResult nothingYet();
     }
 
@@ -20953,7 +21177,7 @@ namespace kiotty::net::implementation
         {
             const ReadyResult ready = satisfied(action, _receive);
             if (!ready) { return IoAction::close(ready.code); }
-            if (ready.value.length > 0)
+            if (ready.value.span.length > 0)
             {
                 action = deliver(ready.value, caller);
                 continue;
@@ -20980,10 +21204,11 @@ namespace kiotty::net::implementation
         stageFor(purpose).provider().commit(length);
     }
 
-    IoAction ReceiveFlow::deliver(KiottyNetSpan data, const Caller& caller)
+    IoAction ReceiveFlow::deliver(const ReadData& read, const Caller& caller)
     {
-        const KiottyNetConnectionAction next = caller.handler.dispatch(caller, readEvent(data));
-        _receive.consumer().commit(data.length);
+        const KiottyNetConnectionEvent event = readEvent(read.span, read.code);
+        const KiottyNetConnectionAction next = caller.handler.dispatch(caller, event);
+        _receive.consumer().commit(read.span.length);
         return caller.admit(next);
     }
 
@@ -21068,48 +21293,39 @@ namespace kiotty::net::implementation
             {
                 return nothingYet();
             }
-            return ReadyResult::success(KiottyNetSpan{ in.peek(), exact });
+            return readyWith(in.peek(), exact, KIOTTY_NET_CODE_SUCCESS);
         }
 
         ReadyResult until(IoAction& action, StageBase& stage)
         {
             const size_t length = action.as.read_until.length;
-            const size_t max = action.as.read_until.max;
-            if (length == 0) { return ReadyResult::failure(KIOTTY_NET_CODE_INVALID_ARGUMENT); }
+            const size_t limit = std::min(action.as.read_until.max, stage.capacity());
+            const bool is_invalid = length == 0 || limit < length;
+            if (is_invalid) { return ReadyResult::failure(KIOTTY_NET_CODE_INVALID_ARGUMENT); }
             StageBase::Consumer in = stage.consumer();
             const size_t readable = in.readable();
-            const Span<const char> scanned{ in.peek(), readable < max ? readable : max };
-            const size_t position = findDelimiter(action, scanned);
+            const Span<const char> scanned{ in.peek(), std::min(readable, limit) };
+            const Span<const char> delimiter{ action.as.read_until.delimiter, length };
+            const size_t from = action.as.read_until.scanned;
+            const size_t position = findDelimiter(scanned, delimiter, from);
             if (position + length <= scanned.length)
             {
-                return ReadyResult::success(KiottyNetSpan{ scanned.data, position + length });
+                return readyWith(scanned.data, position + length, KIOTTY_NET_CODE_SUCCESS);
             }
             action.as.read_until.scanned = position;
-            if (readable >= max) { return ReadyResult::failure(KIOTTY_NET_CODE_PROTOCOL_ERROR); }
-            return nothingYet();
+            const bool is_full = scanned.length == limit;
+            if (!is_full) { return nothingYet(); }
+            return readyWith(scanned.data, position, KIOTTY_NET_CODE_DELIMITER_NOT_FOUND);
         }
 
-        size_t findDelimiter(const IoAction& action, Span<const char> scanned)
+        ReadyResult readyWith(const char* data, size_t length, KiottyNetCode code)
         {
-            const size_t length = action.as.read_until.length;
-            size_t position = action.as.read_until.scanned;
-            while (position + length <= scanned.length)
-            {
-                const char* candidate = scanned.data + position;
-                const char* delimiter = action.as.read_until.delimiter;
-                const int compared = std::memcmp(candidate, delimiter, length);
-                if (compared == 0)
-                {
-                    return position;
-                }
-                position += 1;
-            }
-            return position;
+            return ReadyResult::success(ReadData{ KiottyNetSpan{ data, length }, code });
         }
 
         ReadyResult nothingYet()
         {
-            return ReadyResult::success(KiottyNetSpan{ nullptr, 0 });
+            return readyWith(nullptr, 0, KIOTTY_NET_CODE_SUCCESS);
         }
     }
 }
@@ -24332,7 +24548,6 @@ namespace kiotty::net::implementation
 namespace kiotty::net::implementation
 {
     HttpSession&        sessionOf(KiottyNetConnectionContext context);
-    Span<const char>    lineOf(KiottyNetSpan data);
     KiottyNetTransition beginExchange(HttpSession& session,
                                       KiottyNetConnectionHandle connection,
                                       uint32_t wait_milliseconds);
@@ -24409,13 +24624,6 @@ namespace kiotty::net::implementation
     HttpSession& sessionOf(KiottyNetConnectionContext context)
     {
         return *static_cast<HttpSession*>(context);
-    }
-
-    Span<const char> lineOf(KiottyNetSpan data)
-    {
-        const bool has_line_end = data.length >= LINE_END_SPAN.length;
-        const size_t length = has_line_end ? data.length - LINE_END_SPAN.length : data.length;
-        return Span<const char>{ data.data, length };
     }
 
     KiottyNetTransition beginExchange(HttpSession& session,
@@ -26882,6 +27090,17 @@ namespace kiotty::net::implementation
 
 #endif
 
+#ifndef KIOTTY_NET_INTERNAL_HTTP_DATA_REPOSITORY_MACHINE_HTTP_LINE_H
+#define KIOTTY_NET_INTERNAL_HTTP_DATA_REPOSITORY_MACHINE_HTTP_LINE_H
+
+namespace kiotty::net::implementation
+{
+    bool             isPartialLine(const KiottyNetConnectionEvent& event);
+    Span<const char> lineOf(KiottyNetSpan data);
+    LinePiece        linePieceOf(const KiottyNetConnectionEvent& event);
+}
+
+#endif
 #ifndef KIOTTY_NET_INTERNAL_HTTP_DATA_REPOSITORY_MACHINE_HTTP_RULE_NAMES_H
 #define KIOTTY_NET_INTERNAL_HTTP_DATA_REPOSITORY_MACHINE_HTTP_RULE_NAMES_H
 
@@ -26933,10 +27152,9 @@ namespace kiotty::net::implementation
         KiottyNetTransition        readReplyLine(WebSocketClientState& state, HttpState next);
         KiottyNetTransition        openClient(WebSocketClientState& state);
         SocketState&               clientSocketOf(WebSocketClientState& state);
-        Span<const char>           replyLineOf(KiottyNetSpan data);
         uint32_t                   replyTimeLeft(const WebSocketClientState& state);
         int32_t                    nextClientGeneration(int32_t generation);
-        bool                       isSwitchingLine(Span<const char> line);
+        bool                       isSwitching(const StatusLine& line);
         KiottyNetConnectionContext createClientSession(KiottyNetAppContext app_context,
                                                        KiottyNetConnectionInfo info);
         void                       releaseClientSession(KiottyNetAppContext app_context,
@@ -26955,7 +27173,10 @@ namespace kiotty::net::implementation
                 .when(WRITTEN)
                 .then(onUpgradeSent)
                 .to(UPGRADE_SENDING, STATUS_LINE),
-            KiottyNet_from(STATUS_LINE).when(READ).then(onStatusLine).to(HEADER_LINE, CLOSING),
+            KiottyNet_from(STATUS_LINE)
+                .when(READ)
+                .then(onStatusLine)
+                .to(STATUS_LINE, HEADER_LINE, CLOSING),
             KiottyNet_from(HEADER_LINE)
                 .when(READ)
                 .then(onResponseHeader)
@@ -27005,7 +27226,10 @@ namespace kiotty::net::implementation
         KiottyNetTransition onStatusLine(Session context, Handle, Event event)
         {
             WebSocketClientState& state = clientStateOf(context);
-            const bool is_switching = isSwitchingLine(replyLineOf(event.data));
+            const ReplyLineResult taken = state.reply.takeStatusLine(linePieceOf(event));
+            if (!taken) { return closeWith(KIOTTY_NET_CODE_PROTOCOL_ERROR); }
+            if (taken.value == LineStep::MORE) { return readReplyLine(state, STATUS_LINE); }
+            const bool is_switching = isSwitching(state.reply.statusLine());
             if (!is_switching) { return closeWith(KIOTTY_NET_CODE_PROTOCOL_ERROR); }
             return readReplyLine(state, HEADER_LINE);
         }
@@ -27013,11 +27237,9 @@ namespace kiotty::net::implementation
         KiottyNetTransition onResponseHeader(Session context, Handle, Event event)
         {
             WebSocketClientState& state = clientStateOf(context);
-            const Span<const char> line = replyLineOf(event.data);
-            if (line.empty()) { return openClient(state); }
-            const KiottyNetCode stored = state.reply.takeHeader(line);
-            const bool is_stored = stored == KIOTTY_NET_CODE_SUCCESS;
-            if (!is_stored) { return closeWith(KIOTTY_NET_CODE_PROTOCOL_ERROR); }
+            const ReplyLineResult taken = state.reply.takeHeader(linePieceOf(event));
+            if (!taken) { return closeWith(KIOTTY_NET_CODE_PROTOCOL_ERROR); }
+            if (taken.value == LineStep::BLANK) { return openClient(state); }
             return readReplyLine(state, HEADER_LINE);
         }
 
@@ -27036,8 +27258,8 @@ namespace kiotty::net::implementation
         {
             WebSocketClientState& state = clientStateOf(context);
             ClientUpgrade& upgrade = state.upgrade;
-            if (!clientSocketOf(state).is_open) { upgrade.failure = event.reason; }
-            endSocket(*state.handler, clientUpgradeOf(state), event.reason);
+            if (!clientSocketOf(state).is_open) { upgrade.failure = event.code; }
+            endSocket(*state.handler, clientUpgradeOf(state), event.code);
             return Next::moveToNextState(CLOSING, thenHold(0));
         }
 
@@ -27083,14 +27305,6 @@ namespace kiotty::net::implementation
             return state.handler->socketAt(state.id.index);
         }
 
-        Span<const char> replyLineOf(KiottyNetSpan data)
-        {
-            const bool has_line_end = data.length >= REPLY_LINE_END_SPAN.length;
-            const size_t length =
-                has_line_end ? data.length - REPLY_LINE_END_SPAN.length : data.length;
-            return Span<const char>{ data.data, length };
-        }
-
         uint32_t replyTimeLeft(const WebSocketClientState& state)
         {
             if (state.header_deadline == 0) { return 0; }
@@ -27107,12 +27321,10 @@ namespace kiotty::net::implementation
             return generation + 1;
         }
 
-        bool isSwitchingLine(Span<const char> line)
+        bool isSwitching(const StatusLine& line)
         {
-            const StatusLineResult parsed = parseStatusLine(line);
-            if (!parsed) { return false; }
-            const bool is_one_one = parsed.value.version == HttpVersion::V11;
-            return is_one_one && parsed.value.status == KIOTTY_NET_HTTP_STATUS_SWITCHING_PROTOCOLS;
+            const bool is_one_one = line.version == HttpVersion::V11;
+            return is_one_one && line.status == KIOTTY_NET_HTTP_STATUS_SWITCHING_PROTOCOLS;
         }
 
         KiottyNetConnectionContext createClientSession(KiottyNetAppContext app_context,
@@ -27469,6 +27681,28 @@ namespace kiotty::net::implementation
     }
 }
 
+namespace kiotty::net::implementation
+{
+    bool isPartialLine(const KiottyNetConnectionEvent& event)
+    {
+        return event.code == KIOTTY_NET_CODE_DELIMITER_NOT_FOUND;
+    }
+
+    Span<const char> lineOf(KiottyNetSpan data)
+    {
+        const bool has_line_end = data.length >= LINE_END_BYTES;
+        const size_t length = has_line_end ? data.length - LINE_END_BYTES : data.length;
+        return Span<const char>{ data.data, length };
+    }
+
+    LinePiece linePieceOf(const KiottyNetConnectionEvent& event)
+    {
+        const Span<const char> whole{ event.data.data, event.data.length };
+        if (isPartialLine(event)) { return LinePiece{ whole, false }; }
+        return LinePiece{ lineOf(event.data), true };
+    }
+}
+
 #ifndef KIOTTY_NET_INTERNAL_HTTP_DATA_REPOSITORY_MACHINE_HTTP_MACHINE_H
 #define KIOTTY_NET_INTERNAL_HTTP_DATA_REPOSITORY_MACHINE_HTTP_MACHINE_H
 
@@ -27541,7 +27775,7 @@ namespace kiotty::net::implementation
             KiottyNet_from(REQUEST_LINE)
                 .when(READ)
                 .then(onRequestLine)
-                .to(HEADER_LINE, SENDING, CLOSING),
+                .to(REQUEST_LINE, HEADER_LINE, SENDING, CLOSING),
             KiottyNet_from(HEADER_LINE)
                 .when(READ)
                 .then(onHeaderLine)
@@ -27573,7 +27807,7 @@ namespace kiotty::net::implementation
             KiottyNet_from(WORKING)
                 .when(READ)
                 .then(onRequestLine)
-                .to(HEADER_LINE, SENDING, CLOSING),
+                .to(REQUEST_LINE, HEADER_LINE, SENDING, CLOSING),
             KiottyNet_from(SENDING).when(WRITTEN).then(onSent).to(SENDING, REQUEST_LINE, CLOSING),
             KiottyNet_from(UPGRADED).when(WRITTEN).then(onUpgraded).to(UPGRADED, CLOSING),
             KiottyNet_from(UPGRADED).when(READ).then(onUpgraded).to(UPGRADED, CLOSING),
@@ -27604,19 +27838,20 @@ namespace kiotty::net::implementation
         KiottyNetTransition onRequestLine(Session context, Handle, Event event)
         {
             HttpSession& session = sessionOf(context);
-            startHeaderClock(session);
-            const KiottyNetHttpStatus status = session.request.takeRequestLine(lineOf(event.data));
-            if (status != NO_ERROR_STATUS) { return reject(session, status); }
-            return readLine(session, HEADER_LINE, headerTimeLeft(session));
+            const bool is_clock_running = session.state.header_deadline != 0;
+            if (!is_clock_running) { startHeaderClock(session); }
+            const LineStepResult taken = session.request.takeRequestLine(linePieceOf(event));
+            if (!taken) { return reject(session, taken.code); }
+            const HttpState next = taken.value == LineStep::MORE ? REQUEST_LINE : HEADER_LINE;
+            return readLine(session, next, headerTimeLeft(session));
         }
 
         KiottyNetTransition onHeaderLine(Session context, Handle, Event event)
         {
             HttpSession& session = sessionOf(context);
-            const Span<const char> line = lineOf(event.data);
-            if (line.empty()) { return afterHeaders(session); }
-            const KiottyNetHttpStatus status = session.request.takeHeader(line);
-            if (status != NO_ERROR_STATUS) { return reject(session, status); }
+            const LineStepResult taken = session.request.takeHeader(linePieceOf(event));
+            if (!taken) { return reject(session, taken.code); }
+            if (taken.value == LineStep::BLANK) { return afterHeaders(session); }
             return readLine(session, HEADER_LINE, headerTimeLeft(session));
         }
 
@@ -27628,6 +27863,7 @@ namespace kiotty::net::implementation
         KiottyNetTransition onChunkSize(Session context, Handle, Event event)
         {
             HttpSession& session = sessionOf(context);
+            if (isPartialLine(event)) { return reject(session, BAD_REQUEST); }
             const LengthResult size = parseChunkSize(lineOf(event.data));
             if (!size) { return reject(session, size.code); }
             if (size.value == 0) { return readLine(session, TRAILER, bodyTimeOf(session)); }
@@ -27647,8 +27883,10 @@ namespace kiotty::net::implementation
         KiottyNetTransition onChunkEnd(Session context, Handle, Event event)
         {
             HttpSession& session = sessionOf(context);
-            const bool has_two_bytes = event.data.length == CHUNK_END_BYTES;
-            const bool is_line_end = has_two_bytes && lineOf(event.data).empty();
+            const Span<const char> end{ event.data.data, event.data.length };
+            const bool has_two_bytes = end.length == CHUNK_END_BYTES;
+            const bool is_line_end =
+                has_two_bytes && end[0] == CARRIAGE_RETURN && end[1] == LINE_FEED;
             if (!is_line_end) { return reject(session, KIOTTY_NET_HTTP_STATUS_BAD_REQUEST); }
             return readLine(session, CHUNK_SIZE, bodyTimeOf(session));
         }
@@ -27656,6 +27894,7 @@ namespace kiotty::net::implementation
         KiottyNetTransition onTrailer(Session context, Handle, Event event)
         {
             HttpSession& session = sessionOf(context);
+            if (isPartialLine(event)) { return reject(session, TOO_LARGE); }
             if (lineOf(event.data).empty()) { return dispatch(session); }
             return readLine(session, TRAILER, bodyTimeOf(session));
         }
@@ -27691,9 +27930,9 @@ namespace kiotty::net::implementation
         {
             HttpSession& session = sessionOf(context);
             HttpUpgradeHandler* const upgrade = session.host.upgrade;
-            if (upgrade != nullptr) { upgrade->end(upgradeSessionOf(session), event.reason); }
+            if (upgrade != nullptr) { upgrade->end(upgradeSessionOf(session), event.code); }
             const KiottyNetAppContext app_context = session.host.app_context;
-            session.host.notices.reportDisconnected(app_context, session.info, event.reason);
+            session.host.notices.reportDisconnected(app_context, session.info, event.code);
             return Next::moveToNextState(CLOSING, thenHold(0));
         }
 
@@ -27846,6 +28085,7 @@ namespace kiotty::net::implementation
         , _headers(headers)
         , _body_buffer(body_buffer)
         , _header_length(0)
+        , _line_length(0)
         , _version(HttpVersion::V11)
     {
     }
@@ -27857,36 +28097,38 @@ namespace kiotty::net::implementation
         _request.headers = _headers.data;
         _request.body = KiottyNetSpan{ _body_buffer.data, 0 };
         _header_length = 0;
+        _line_length = 0;
         _version = HttpVersion::V11;
     }
 
-    KiottyNetHttpStatus HttpRequestStore::takeRequestLine(Span<const char> line)
+    LineStepResult HttpRequestStore::takeRequestLine(const LinePiece& piece)
     {
-        const Span<char> copied = claimHeaderRoom(line);
-        if (copied.length != line.length) { return TOO_LARGE; }
-        const Span<const char> text{ copied.data, copied.length };
-        const RequestLineResult parsed = parseRequestLine(text);
-        if (!parsed) { return parsed.code; }
+        if (!keepPiece(piece.text)) { return LineStepResult::failure(TOO_LARGE); }
+        if (!piece.is_line_end) { return LineStepResult::success(LineStep::MORE); }
+        const RequestLineResult parsed = parseRequestLine(closeLine());
+        if (!parsed) { return LineStepResult::failure(parsed.code); }
         _request.method = parsed.value.method;
         _request.path = spanOf(parsed.value.path);
         _request.query = spanOf(parsed.value.query);
         _version = parsed.value.version;
-        return NO_ERROR_STATUS;
+        return LineStepResult::success(LineStep::TAKEN);
     }
 
-    KiottyNetHttpStatus HttpRequestStore::takeHeader(Span<const char> line)
+    LineStepResult HttpRequestStore::takeHeader(const LinePiece& piece)
     {
+        const bool is_first_piece = _line_length == 0;
+        const bool is_blank = is_first_piece && piece.is_line_end && piece.text.empty();
+        if (is_blank) { return LineStepResult::success(LineStep::BLANK); }
         const bool is_full = _request.header_count >= _headers.length;
-        if (is_full) { return TOO_LARGE; }
+        if (is_full) { return LineStepResult::failure(TOO_LARGE); }
         const size_t room = _header_buffer.length - _header_length;
-        const Span<char> copied = claimHeaderRoom(line);
-        if (copied.length != line.length) { return TOO_LARGE; }
-        const Span<const char> text{ copied.data, copied.length };
-        const HeaderResult parsed = parseHeaderLine(text, room);
-        if (!parsed) { return parsed.code; }
+        if (!keepPiece(piece.text)) { return LineStepResult::failure(TOO_LARGE); }
+        if (!piece.is_line_end) { return LineStepResult::success(LineStep::MORE); }
+        const HeaderResult parsed = parseHeaderLine(closeLine(), room);
+        if (!parsed) { return LineStepResult::failure(parsed.code); }
         _headers[_request.header_count] = parsed.value;
         _request.header_count += 1;
-        return NO_ERROR_STATUS;
+        return LineStepResult::success(LineStep::TAKEN);
     }
 
     RequestFramingResult HttpRequestStore::finishHeaders()
@@ -27922,14 +28164,21 @@ namespace kiotty::net::implementation
         return _body_buffer;
     }
 
-    Span<char> HttpRequestStore::claimHeaderRoom(Span<const char> line)
+    bool HttpRequestStore::keepPiece(Span<const char> text)
     {
-        const size_t room = _header_buffer.length - _header_length;
-        if (line.length > room) { return Span<char>{ nullptr, 0 }; }
-        const Span<char> target{ _header_buffer.data + _header_length, line.length };
-        (void)target.copyFrom(line);
-        _header_length += line.length;
-        return target;
+        const Span<char> room = _header_buffer.skip(_header_length + _line_length);
+        if (text.length > room.length) { return false; }
+        (void)room.copyFrom(text);
+        _line_length += text.length;
+        return true;
+    }
+
+    Span<const char> HttpRequestStore::closeLine()
+    {
+        const Span<const char> line{ _header_buffer.data + _header_length, _line_length };
+        _header_length += _line_length;
+        _line_length = 0;
+        return line;
     }
 
     namespace
@@ -28890,6 +29139,7 @@ namespace kiotty::net::implementation
         : _header_buffer(header_buffer)
         , _headers(headers)
         , _header_length(0)
+        , _line_length(0)
         , _header_count(0)
         , _status_line(NO_STATUS_LINE)
     {
@@ -28898,33 +29148,37 @@ namespace kiotty::net::implementation
     void HttpReplyStore::begin()
     {
         _header_length = 0;
+        _line_length = 0;
         _header_count = 0;
         _status_line = NO_STATUS_LINE;
     }
 
-    KiottyNetCode HttpReplyStore::takeStatusLine(Span<const char> line)
+    ReplyLineResult HttpReplyStore::takeStatusLine(const LinePiece& piece)
     {
-        const size_t room = _header_buffer.length - _header_length;
-        if (line.length > room) { return KIOTTY_NET_CODE_BUFFER_FULL; }
-        const StatusLineResult parsed = parseStatusLine(line);
-        if (!parsed) { return parsed.code; }
-        _header_length += line.length;
+        const bool is_kept = keepPiece(piece.text);
+        if (!is_kept) { return ReplyLineResult::failure(KIOTTY_NET_CODE_BUFFER_FULL); }
+        if (!piece.is_line_end) { return ReplyLineResult::success(LineStep::MORE); }
+        const StatusLineResult parsed = parseStatusLine(closeLine());
+        if (!parsed) { return ReplyLineResult::failure(parsed.code); }
         _status_line = parsed.value;
-        return KIOTTY_NET_CODE_SUCCESS;
+        return ReplyLineResult::success(LineStep::TAKEN);
     }
 
-    KiottyNetCode HttpReplyStore::takeHeader(Span<const char> line)
+    ReplyLineResult HttpReplyStore::takeHeader(const LinePiece& piece)
     {
+        const bool is_first_piece = _line_length == 0;
+        const bool is_blank = is_first_piece && piece.is_line_end && piece.text.empty();
+        if (is_blank) { return ReplyLineResult::success(LineStep::BLANK); }
         const bool is_full = _header_count >= _headers.length;
-        if (is_full) { return KIOTTY_NET_CODE_BUFFER_FULL; }
-        const Span<char> copied = claimHeaderRoom(line);
-        if (copied.length != line.length) { return KIOTTY_NET_CODE_BUFFER_FULL; }
-        const Span<const char> text{ copied.data, copied.length };
-        const HeaderResult parsed = parseHeaderLine(text, text.length);
-        if (!parsed) { return KIOTTY_NET_CODE_PROTOCOL_ERROR; }
+        const bool is_kept = !is_full && keepPiece(piece.text);
+        if (!is_kept) { return ReplyLineResult::failure(KIOTTY_NET_CODE_BUFFER_FULL); }
+        if (!piece.is_line_end) { return ReplyLineResult::success(LineStep::MORE); }
+        const Span<const char> line = closeLine();
+        const HeaderResult parsed = parseHeaderLine(line, line.length);
+        if (!parsed) { return ReplyLineResult::failure(KIOTTY_NET_CODE_PROTOCOL_ERROR); }
         _headers[_header_count] = parsed.value;
         _header_count += 1;
-        return KIOTTY_NET_CODE_SUCCESS;
+        return ReplyLineResult::success(LineStep::TAKEN);
     }
 
     ReplyFramingResult HttpReplyStore::finish(KiottyNetHttpMethod method) const
@@ -28932,9 +29186,9 @@ namespace kiotty::net::implementation
         return selectReplyFraming(method, _status_line, headers());
     }
 
-    int32_t HttpReplyStore::status() const
+    StatusLine HttpReplyStore::statusLine() const
     {
-        return _status_line.status;
+        return _status_line;
     }
 
     Span<const KiottyNetHttpHeader> HttpReplyStore::headers() const
@@ -28942,14 +29196,21 @@ namespace kiotty::net::implementation
         return Span<const KiottyNetHttpHeader>{ _headers.data, _header_count };
     }
 
-    Span<char> HttpReplyStore::claimHeaderRoom(Span<const char> line)
+    bool HttpReplyStore::keepPiece(Span<const char> text)
     {
-        const size_t room = _header_buffer.length - _header_length;
-        if (line.length > room) { return Span<char>{ nullptr, 0 }; }
-        const Span<char> target{ _header_buffer.data + _header_length, line.length };
-        (void)target.copyFrom(line);
-        _header_length += line.length;
-        return target;
+        const Span<char> room = _header_buffer.skip(_header_length + _line_length);
+        if (text.length > room.length) { return false; }
+        (void)room.copyFrom(text);
+        _line_length += text.length;
+        return true;
+    }
+
+    Span<const char> HttpReplyStore::closeLine()
+    {
+        const Span<const char> line{ _header_buffer.data + _header_length, _line_length };
+        _header_length += _line_length;
+        _line_length = 0;
+        return line;
     }
 }
 
@@ -30875,6 +31136,17 @@ namespace kiotty::net::implementation
         return found.value().flows().work.stream().read(buffer, timeout_milliseconds);
     }
 
+    KiottyNetResult ConnectionAccess::readStreamUntil(int64_t id,
+                                                      Span<char> buffer,
+                                                      Span<const char> delimiter,
+                                                      uint32_t timeout_milliseconds)
+    {
+        const ConnectionResult found = working(id);
+        if (!found) { return KiottyNetResult{ 0, found.code }; }
+        const ConnectionStream stream = found.value().flows().work.stream();
+        return readUntil(stream, buffer, delimiter, timeout_milliseconds);
+    }
+
     KiottyNetResult ConnectionAccess::writeStream(int64_t id,
                                                   KiottyNetSpan data,
                                                   uint32_t timeout_milliseconds)
@@ -31030,6 +31302,14 @@ namespace kiotty::net::implementation
                                        uint32_t timeout_milliseconds)
     {
         return access().readStream(id, buffer, timeout_milliseconds);
+    }
+
+    KiottyNetResult Server::readStreamUntil(int64_t id,
+                                            Span<char> buffer,
+                                            Span<const char> delimiter,
+                                            uint32_t timeout_milliseconds)
+    {
+        return access().readStreamUntil(id, buffer, delimiter, timeout_milliseconds);
     }
 
     KiottyNetResult Server::writeStream(int64_t id,
@@ -31222,6 +31502,14 @@ namespace kiotty::net::implementation
         return access().readStream(id, buffer, timeout_milliseconds);
     }
 
+    KiottyNetResult EventClient::readStreamUntil(int64_t id,
+                                                 Span<char> buffer,
+                                                 Span<const char> delimiter,
+                                                 uint32_t timeout_milliseconds)
+    {
+        return access().readStreamUntil(id, buffer, delimiter, timeout_milliseconds);
+    }
+
     KiottyNetResult EventClient::writeStream(int64_t id,
                                              KiottyNetSpan data,
                                              uint32_t timeout_milliseconds)
@@ -31389,6 +31677,18 @@ namespace kiotty::net::implementation
         return KiottyNetResult{ 0, KIOTTY_NET_CODE_INVALID_ARGUMENT };
     }
 
+    KiottyNetResult StreamClient::readStreamUntil(int64_t id,
+                                                  Span<char> buffer,
+                                                  Span<const char> delimiter,
+                                                  uint32_t timeout_milliseconds)
+    {
+        (void)id;
+        (void)buffer;
+        (void)delimiter;
+        (void)timeout_milliseconds;
+        return KiottyNetResult{ 0, KIOTTY_NET_CODE_INVALID_ARGUMENT };
+    }
+
     KiottyNetResult StreamClient::writeStream(int64_t id,
                                               KiottyNetSpan data,
                                               uint32_t timeout_milliseconds)
@@ -31542,18 +31842,15 @@ namespace kiotty::net::implementation
 
 #endif
 
-#include <algorithm>
-
 namespace kiotty::net::implementation
 {
     namespace
     {
         constexpr size_t HEAD_AREA_COUNT = 2;
 
-        KiottyNetCode                checkLimits(const KiottyNetHttpLimits& limits);
-        uint16_t                     defaultPortOf(const KiottyNetTlsClientConfiguration* tls);
-        KiottyNetClientConfiguration lineReadyOf(const HttpClientConfiguration& configuration);
-        size_t                       filePieceOf(size_t send_capacity);
+        KiottyNetCode checkLimits(const KiottyNetHttpLimits& limits);
+        uint16_t      defaultPortOf(const KiottyNetTlsClientConfiguration* tls);
+        size_t        filePieceOf(size_t send_capacity);
     }
 
     HttpClient::HttpClient()
@@ -31574,7 +31871,7 @@ namespace kiotty::net::implementation
         const KiottyNetHttpLimits& limits = configuration.limits;
         const KiottyNetCode checked = checkLimits(limits);
         if (checked != KIOTTY_NET_CODE_SUCCESS) { return checked; }
-        const KiottyNetCode base = StreamClient::initialize(id, lineReadyOf(configuration));
+        const KiottyNetCode base = StreamClient::initialize(id, configuration.client);
         if (base != KIOTTY_NET_CODE_SUCCESS) { return base; }
         const size_t half = limits.max_header_bytes;
         _head_bytes.assign(HEAD_AREA_COUNT * half, '\0');
@@ -31652,15 +31949,6 @@ namespace kiotty::net::implementation
         uint16_t defaultPortOf(const KiottyNetTlsClientConfiguration* tls)
         {
             return tls == nullptr ? HTTP_DEFAULT_PORT : HTTPS_DEFAULT_PORT;
-        }
-
-        KiottyNetClientConfiguration lineReadyOf(const HttpClientConfiguration& configuration)
-        {
-            KiottyNetClientConfiguration client = configuration.client;
-            const size_t line_bytes = configuration.limits.max_header_bytes + LINE_END_BYTES;
-            const size_t wanted = std::max(client.receive_capacity, line_bytes);
-            client.receive_capacity = std::min(wanted, MemoryLimits::RECEIVE_CAPACITY);
-            return client;
         }
 
         size_t filePieceOf(size_t send_capacity)
@@ -32209,10 +32497,20 @@ namespace kiotty::net::implementation
     {
         constexpr size_t MAX_INTERIM_REPLIES = 16;
 
-        LineResult      nextLine(StreamClient& line, const Deadline& deadline);
+        struct NextLine
+        {
+            LinePiece     piece;
+            KiottyNetCode code;
+        };
+
+        NextLine        nextLine(StreamClient& line, const Deadline& deadline);
+        NextLine        failedLine(KiottyNetCode code);
         ReplyHead       receiveHead(StreamClient& line,
                                     HttpReplyStore& reply,
                                     const Deadline& deadline);
+        ReplyHead       receiveStatusLine(StreamClient& line,
+                                          HttpReplyStore& reply,
+                                          const Deadline& deadline);
         size_t          stagedBytesOf(StreamClient& line);
         void            startBody(StreamClient& line,
                                   HttpClientState& state,
@@ -32277,7 +32575,8 @@ namespace kiotty::net::implementation
             return KiottyNetHttpReply{ code, 0, nullptr, 0 };
         }
         const Span<const KiottyNetHttpHeader> headers = state.reply.headers();
-        return KiottyNetHttpReply{ code, state.reply.status(), headers.data, headers.length };
+        const int32_t status = state.reply.statusLine().status;
+        return KiottyNetHttpReply{ code, status, headers.data, headers.length };
     }
 
     bool hasStagedReply(StreamClient& line)
@@ -32307,29 +32606,55 @@ namespace kiotty::net::implementation
 
     namespace
     {
-        LineResult nextLine(StreamClient& line, const Deadline& deadline)
+        NextLine nextLine(StreamClient& line, const Deadline& deadline)
         {
             const TimeLeftResult left = timeLeftOf(deadline);
-            if (!left) { return LineResult::failure(left.code); }
+            if (!left) { return failedLine(left.code); }
             const StreamResult stream = line.stream();
-            if (!stream) { return LineResult::failure(stream.code); }
-            return readLine(stream.value(), left.value);
+            if (!stream) { return failedLine(stream.code); }
+            const StagedPiece got = readLine(stream.value(), left.value);
+            const bool is_part = got.code == KIOTTY_NET_CODE_DELIMITER_NOT_FOUND;
+            const KiottyNetCode code = is_part ? KIOTTY_NET_CODE_SUCCESS : got.code;
+            return NextLine{ LinePiece{ got.data, !is_part }, code };
+        }
+
+        NextLine failedLine(KiottyNetCode code)
+        {
+            return NextLine{ LinePiece{ { nullptr, 0 }, false }, code };
+        }
+
+        ReplyHead receiveStatusLine(StreamClient& line,
+                                    HttpReplyStore& reply,
+                                    const Deadline& deadline)
+        {
+            bool saw_bytes = false;
+            for (;;)
+            {
+                const NextLine next = nextLine(line, deadline);
+                saw_bytes = saw_bytes || stagedBytesOf(line) > 0;
+                const bool is_lost = next.code != KIOTTY_NET_CODE_SUCCESS;
+                if (is_lost) { return ReplyHead{ next.code, saw_bytes }; }
+                saw_bytes = true;
+                const ReplyLineResult taken = reply.takeStatusLine(next.piece);
+                if (!taken) { return ReplyHead{ taken.code, true }; }
+                const bool is_whole = taken.value == LineStep::TAKEN;
+                if (is_whole) { return ReplyHead{ KIOTTY_NET_CODE_SUCCESS, true }; }
+            }
         }
 
         ReplyHead receiveHead(StreamClient& line, HttpReplyStore& reply, const Deadline& deadline)
         {
             reply.begin();
-            const LineResult status = nextLine(line, deadline);
-            if (!status) { return ReplyHead{ status.code, stagedBytesOf(line) > 0 }; }
-            const KiottyNetCode parsed = reply.takeStatusLine(status.value);
-            if (parsed != KIOTTY_NET_CODE_SUCCESS) { return ReplyHead{ parsed, true }; }
+            const ReplyHead status = receiveStatusLine(line, reply, deadline);
+            if (status.code != KIOTTY_NET_CODE_SUCCESS) { return status; }
             for (;;)
             {
-                const LineResult header = nextLine(line, deadline);
-                if (!header) { return ReplyHead{ header.code, true }; }
-                if (header.value.empty()) { return ReplyHead{ KIOTTY_NET_CODE_SUCCESS, true }; }
-                const KiottyNetCode stored = reply.takeHeader(header.value);
-                if (stored != KIOTTY_NET_CODE_SUCCESS) { return ReplyHead{ stored, true }; }
+                const NextLine next = nextLine(line, deadline);
+                if (next.code != KIOTTY_NET_CODE_SUCCESS) { return ReplyHead{ next.code, true }; }
+                const ReplyLineResult taken = reply.takeHeader(next.piece);
+                if (!taken) { return ReplyHead{ taken.code, true }; }
+                const bool is_end = taken.value == LineStep::BLANK;
+                if (is_end) { return ReplyHead{ KIOTTY_NET_CODE_SUCCESS, true }; }
             }
         }
 
@@ -32452,6 +32777,20 @@ namespace kiotty::net::implementation
         const StreamResult stream = client.stream();
         if (!stream) { return KiottyNetResult{ 0, stream.code }; }
         const KiottyNetResult got = stream.value().read(buffer, timeout_milliseconds);
+        return KiottyNetResult{ got.bytes, cancelledOr(client, got.code) };
+    }
+
+    KiottyNetResult readStreamClientUntil(StreamClient& client,
+                                          Span<char> buffer,
+                                          Span<const char> delimiter,
+                                          uint32_t timeout_milliseconds)
+    {
+        const bool is_cancelled = client.stop().accept();
+        if (is_cancelled) { return KiottyNetResult{ 0, KIOTTY_NET_CODE_CANCELLED }; }
+        const StreamResult stream = client.stream();
+        if (!stream) { return KiottyNetResult{ 0, stream.code }; }
+        const KiottyNetResult got =
+            readUntil(stream.value(), buffer, delimiter, timeout_milliseconds);
         return KiottyNetResult{ got.bytes, cancelledOr(client, got.code) };
     }
 
