@@ -310,6 +310,8 @@ TEST_F(BaseApiTest, NullArgumentsAreRejectedWithoutTouchingAnything)
     EXPECT_EQ(invalid, KiottyNet_notifyConnection(no_owner, spanOf("x")));
     EXPECT_EQ(0, KiottyNet_getConnectionInfo(no_owner).port);
     EXPECT_EQ(invalid, KiottyNet_readConnectionStream(no_stream, &byte, 1, 0).code);
+    EXPECT_EQ(invalid, KiottyNet_readConnectionStreamUntil(no_stream, KiottyNetSpan{ "a", 1 }, &byte, 1, 0).code);
+    EXPECT_EQ(invalid, KiottyNet_readStreamClientUntil(nullptr, KiottyNetSpan{ "a", 1 }, &byte, 1, 0).code);
     EXPECT_EQ(invalid, KiottyNet_writeConnectionStream(no_stream, spanOf("x"), 0).code);
     EXPECT_EQ(invalid, KiottyNet_writeConnectionStreamFile(no_stream, "file", 0, 0, 0));
     EXPECT_FALSE(KiottyNet_isConnectionStreamOpen(no_stream));
@@ -529,6 +531,11 @@ TEST_F(BaseApiTest, StreamClientTalksToAWorkerAndTheIoThreadGetsBusy)
     KiottyNetResult read = KiottyNet_readConnectionStream(stream, buffer, 5, WAIT_MS);
     EXPECT_EQ(KIOTTY_NET_CODE_SUCCESS, read.code);
     EXPECT_EQ("hello", std::string(buffer, static_cast<size_t>(read.bytes)));
+
+    ASSERT_EQ(KIOTTY_NET_CODE_SUCCESS, KiottyNet_writeStreamClient(client, spanOf("line\nrest"), WAIT_MS).code);
+    read = KiottyNet_readConnectionStreamUntil(stream, KiottyNetSpan{ "\n", 1 }, buffer, sizeof(buffer), WAIT_MS);
+    EXPECT_EQ(KIOTTY_NET_CODE_SUCCESS, read.code);
+    EXPECT_EQ("line\n", std::string(buffer, static_cast<size_t>(read.bytes)));
 
     EXPECT_EQ(KIOTTY_NET_CODE_SUCCESS, KiottyNet_writeConnectionStream(stream, spanOf("world"), WAIT_MS).code);
     char reply[16] = {};

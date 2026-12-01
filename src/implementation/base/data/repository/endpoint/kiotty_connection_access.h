@@ -19,6 +19,10 @@ namespace kiotty::net::implementation
         KiottyNetCode   notify(int64_t id, KiottyNetSpan data);
         KiottyNetCode   notify(int64_t id, Span<const KiottyNetSpan> pieces);
         KiottyNetResult readStream(int64_t id, Span<char> buffer, uint32_t timeout_milliseconds);
+        KiottyNetResult readStreamUntil(int64_t id,
+                                        Span<char> buffer,
+                                        Span<const char> delimiter,
+                                        uint32_t timeout_milliseconds);
         KiottyNetResult writeStream(int64_t id, KiottyNetSpan data, uint32_t timeout_milliseconds);
         KiottyNetCode   writeStreamFile(int64_t id,
                                         Span<const char> path,

@@ -1,9 +1,9 @@
 #include "base/data/repository/connection/kiotty_receive_flow.h"
 
 #include "base/domain/entity/kiotty_connection_event.h"
+#include "core/kiotty_delimiter.h"
 
 #include <algorithm>
-#include <cstring>
 
 namespace kiotty::net::implementation
 {
@@ -18,7 +18,6 @@ namespace kiotty::net::implementation
         ReadyResult satisfied(IoAction& action, StageBase& stage);
         ReadyResult exactly(const IoAction& action, StageBase& stage);
         ReadyResult until(IoAction& action, StageBase& stage);
-        size_t      findDelimiter(const IoAction& action, Span<const char> scanned);
         ReadyResult readyWith(const char* data, size_t length, KiottyNetCode code);
         ReadyResult nothingYet();
     }
@@ -163,7 +162,9 @@ namespace kiotty::net::implementation
             StageBase::Consumer in = stage.consumer();
             const size_t readable = in.readable();
             const Span<const char> scanned{ in.peek(), std::min(readable, limit) };
-            const size_t position = findDelimiter(action, scanned);
+            const Span<const char> delimiter{ action.as.read_until.delimiter, length };
+            const size_t from = action.as.read_until.scanned;
+            const size_t position = findDelimiter(scanned, delimiter, from);
             if (position + length <= scanned.length)
             {
                 return readyWith(scanned.data, position + length, KIOTTY_NET_CODE_SUCCESS);
@@ -172,24 +173,6 @@ namespace kiotty::net::implementation
             const bool is_full = scanned.length == limit;
             if (!is_full) { return nothingYet(); }
             return readyWith(scanned.data, position, KIOTTY_NET_CODE_DELIMITER_NOT_FOUND);
-        }
-
-        size_t findDelimiter(const IoAction& action, Span<const char> scanned)
-        {
-            const size_t length = action.as.read_until.length;
-            size_t position = action.as.read_until.scanned;
-            while (position + length <= scanned.length)
-            {
-                const char* candidate = scanned.data + position;
-                const char* delimiter = action.as.read_until.delimiter;
-                const int compared = std::memcmp(candidate, delimiter, length);
-                if (compared == 0)
-                {
-                    return position;
-                }
-                position += 1;
-            }
-            return position;
         }
 
         ReadyResult readyWith(const char* data, size_t length, KiottyNetCode code)

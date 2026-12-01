@@ -19,6 +19,10 @@ namespace kiotty::net::implementation
     KiottyNetResult readStreamClient(StreamClient& client,
                                      Span<char> buffer,
                                      uint32_t timeout_milliseconds);
+    KiottyNetResult readStreamClientUntil(StreamClient& client,
+                                          Span<char> buffer,
+                                          Span<const char> delimiter,
+                                          uint32_t timeout_milliseconds);
     KiottyNetResult writeStreamClient(StreamClient& client,
                                       KiottyNetSpan data,
                                       uint32_t timeout_milliseconds);

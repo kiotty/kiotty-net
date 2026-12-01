@@ -38,6 +38,17 @@ namespace kiotty::net::implementation
         return found.value().flows().work.stream().read(buffer, timeout_milliseconds);
     }
 
+    KiottyNetResult ConnectionAccess::readStreamUntil(int64_t id,
+                                                      Span<char> buffer,
+                                                      Span<const char> delimiter,
+                                                      uint32_t timeout_milliseconds)
+    {
+        const ConnectionResult found = working(id);
+        if (!found) { return KiottyNetResult{ 0, found.code }; }
+        const ConnectionStream stream = found.value().flows().work.stream();
+        return readUntil(stream, buffer, delimiter, timeout_milliseconds);
+    }
+
     KiottyNetResult ConnectionAccess::writeStream(int64_t id,
                                                   KiottyNetSpan data,
                                                   uint32_t timeout_milliseconds)

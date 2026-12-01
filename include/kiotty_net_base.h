@@ -397,6 +397,12 @@ KIOTTY_NET_API KiottyNetResult KiottyNet_readConnectionStream(
     void* buffer,
     size_t length,
     uint32_t timeout_milliseconds);
+KIOTTY_NET_API KiottyNetResult KiottyNet_readConnectionStreamUntil(
+    KiottyNetConnectionStream stream,
+    KiottyNetSpan delimiter,
+    void* buffer,
+    size_t length,
+    uint32_t timeout_milliseconds);
 KIOTTY_NET_API KiottyNetResult KiottyNet_writeConnectionStream(
     KiottyNetConnectionStream stream,
     KiottyNetSpan data,
@@ -450,6 +456,12 @@ KIOTTY_NET_API KiottyNetCode KiottyNet_cancelStreamClient(
     KiottyNetStreamClientHandle client);
 KIOTTY_NET_API KiottyNetResult             KiottyNet_readStreamClient(
     KiottyNetStreamClientHandle client,
+    void* buffer,
+    size_t length,
+    uint32_t timeout_milliseconds);
+KIOTTY_NET_API KiottyNetResult             KiottyNet_readStreamClientUntil(
+    KiottyNetStreamClientHandle client,
+    KiottyNetSpan delimiter,
     void* buffer,
     size_t length,
     uint32_t timeout_milliseconds);
@@ -753,6 +765,11 @@ public:
     KiottyNet_ConnectionStream& operator=(const KiottyNet_ConnectionStream&) = delete;
 
     KiottyNetResult read(void* buffer, size_t length, uint32_t timeout_milliseconds);
+    KiottyNetResult readUntil(
+        KiottyNetSpan delimiter,
+        void* buffer,
+        size_t length,
+        uint32_t timeout_milliseconds);
     KiottyNetResult write(KiottyNetSpan data, uint32_t timeout_milliseconds);
     KiottyNetCode   writeFile(
         const char* path,
@@ -808,6 +825,11 @@ public:
     void            disconnect();
     KiottyNetCode   cancel();
     KiottyNetResult read(void* buffer, size_t length, uint32_t timeout_milliseconds);
+    KiottyNetResult readUntil(
+        KiottyNetSpan delimiter,
+        void* buffer,
+        size_t length,
+        uint32_t timeout_milliseconds);
     KiottyNetResult write(KiottyNetSpan data, uint32_t timeout_milliseconds);
 
 private:
@@ -1212,6 +1234,15 @@ inline KiottyNetResult KiottyNet_ConnectionStream::read(
     return KiottyNet_readConnectionStream(_stream, buffer, length, timeout_milliseconds);
 }
 
+inline KiottyNetResult KiottyNet_ConnectionStream::readUntil(
+    KiottyNetSpan delimiter,
+    void* buffer,
+    size_t length,
+    uint32_t timeout_milliseconds)
+{
+    return KiottyNet_readConnectionStreamUntil(_stream, delimiter, buffer, length, timeout_milliseconds);
+}
+
 inline KiottyNetResult KiottyNet_ConnectionStream::write(
     KiottyNetSpan data,
     uint32_t timeout_milliseconds)
@@ -1386,6 +1417,15 @@ inline KiottyNetResult KiottyNet_StreamClient::read(
     uint32_t timeout_milliseconds)
 {
     return KiottyNet_readStreamClient(_handle.get(), buffer, length, timeout_milliseconds);
+}
+
+inline KiottyNetResult KiottyNet_StreamClient::readUntil(
+    KiottyNetSpan delimiter,
+    void* buffer,
+    size_t length,
+    uint32_t timeout_milliseconds)
+{
+    return KiottyNet_readStreamClientUntil(_handle.get(), delimiter, buffer, length, timeout_milliseconds);
 }
 
 inline KiottyNetResult KiottyNet_StreamClient::write(

@@ -24,6 +24,11 @@ struct KiottyNetEndpoint
     virtual KiottyNetResult         readStream(int64_t id,
                                                kiotty::net::implementation::Span<char> buffer,
                                                uint32_t timeout_milliseconds) = 0;
+    virtual KiottyNetResult         readStreamUntil(
+        int64_t id,
+        kiotty::net::implementation::Span<char> buffer,
+        kiotty::net::implementation::Span<const char> delimiter,
+        uint32_t timeout_milliseconds) = 0;
     virtual KiottyNetResult         writeStream(int64_t id,
                                                 KiottyNetSpan data,
                                                 uint32_t timeout_milliseconds) = 0;

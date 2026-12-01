@@ -176,7 +176,7 @@ typedef enum KiottyNetCode {
     KIOTTY_NET_CODE_PEER_NOT_READING,           /* 상대가 읽지 않아 send_timeout 안에 송신이 끝나지 않음. onDisconnected 의 reason (4절) */
     KIOTTY_NET_CODE_DATA_ARRIVED_WHILE_WRITING, /* 동기 write 가 보내는 동안 상대 바이트가 와서 멈춤. bytes 만큼은 보냈고 온 바이트는 read 가 바로 준다 (A1, design_write_arrival_v0) */
     KIOTTY_NET_CODE_CANCELLED,                  /* KiottyNet_cancelStreamClient 로 취소됨. 연결은 그대로 (D2, design_peer_settings_and_cancel_v0) */
-    KIOTTY_NET_CODE_DELIMITER_NOT_FOUND         /* thenReadUntil: min(max, receive_capacity) 안에 delimiter 가 없음. 연결은 그대로, 받은 만큼을 onRead 가 준다 (2026-12-01) */
+    KIOTTY_NET_CODE_DELIMITER_NOT_FOUND         /* thenReadUntil / *Until: min(max, receive_capacity) 안에 delimiter 가 없음. 연결은 그대로, 받은 만큼을 준다 (2026-12-01) */
 } KiottyNetCode;
 ```
 
@@ -594,6 +594,7 @@ HOLD 뒤의 timeout 처럼 걸린 요청이 없으면 return 은 보통의 actio
 | Stream 함수 | 하는 일 |
 |---|---|
 | `readConnectionStream(stream, buffer, length, timeout_milliseconds)` | 수신 Stage 에 남은 것을 먼저, 비면 socket 에서 최대 length. 0 바이트 (peer 가 닫음) 면 `KIOTTY_NET_CODE_PEER_CLOSED` |
+| `readConnectionStreamUntil(stream, delimiter, buffer, length, timeout_milliseconds)` | delimiter (1..4 바이트) 까지를 buffer 로. bytes 는 delimiter 를 포함. `min(length, receive_capacity)` 바이트 안에 없으면 `{ 받은 만큼, KIOTTY_NET_CODE_DELIMITER_NOT_FOUND }` 이고 마지막 `delimiter 길이 - 1` 바이트는 수신 Stage 에 남는다. 이어 부르면 그 뒤를 준다. `TIMEOUT`, `PEER_CLOSED` 면 0 바이트이고 온 바이트는 Stage 에 남아 다음 read 가 준다. timeout 은 호출 전체. delimiter 가 잘못됐거나 `length`, `receive_capacity` 보다 길면 `INVALID_ARGUMENT` (2026-12-01) |
 | `writeConnectionStream(stream, data, timeout_milliseconds)` | 전부 보낼 때까지 돌아오지 않는다. 평문은 사용자 버퍼에서 바로 보낸다 (복사 없음). TLS 는 send_capacity 씩 암호화한다. 시작할 때와 송신이 막힐 때 상대 바이트가 오면 수신 Stage 로 옮기고 `{ 보낸 만큼, KIOTTY_NET_CODE_DATA_ARRIVED_WHILE_WRITING }` 으로 멈춘다 (TLS 는 평문이 나올 때만, Stage 가 차 있으면 보지 않음). 이어 보내려면 `data + bytes` 부터 다시 write. 상대가 닫았으면 EOF 는 `PEER_CLOSED`, RST 는 `SOCKET_ERROR` 이고 그 전에 온 바이트는 read 로 받는다 (A1) |
 | `writeConnectionStreamFile(stream, path, offset, length, timeout_milliseconds)` | 파일의 [offset, offset + length) 를 send_capacity 씩 읽어 write 와 같은 길로 보낸다. 파일이 없거나 범위가 넘으면 `KIOTTY_NET_CODE_INVALID_ARGUMENT`. 상대 바이트는 시작할 때만 본다 (`DATA_ARRIVED_WHILE_WRITING`, 아무것도 보내지 않음). 보내는 중의 도착을 보려면 파일을 읽어 조각 write 로 보낸다 |
 | `isConnectionStreamOpen(stream)` | peer 가 아직 연결돼 있는가. 비용 없는 확인 (recv peek). 오래 걸리는 작업 중에 주기적으로 본다 |
@@ -698,6 +699,7 @@ KiottyNetCode KiottyNet_notifyConnection(KiottyNetConnectionHandle connection, K
 
 /* 동기 통로. Work 를 받은 thread 만. IO Thread 에서 부르면 KIOTTY_NET_CODE_BUSY */
 KiottyNetResult KiottyNet_readConnectionStream     (KiottyNetConnectionStream stream, void* buffer, size_t length, uint32_t timeout_milliseconds);
+KiottyNetResult KiottyNet_readConnectionStreamUntil(KiottyNetConnectionStream stream, KiottyNetSpan delimiter, void* buffer, size_t length, uint32_t timeout_milliseconds);
 KiottyNetResult KiottyNet_writeConnectionStream    (KiottyNetConnectionStream stream, KiottyNetSpan data, uint32_t timeout_milliseconds);
 KiottyNetCode   KiottyNet_writeConnectionStreamFile(KiottyNetConnectionStream stream, const char* path, uint64_t offset, uint64_t length, uint32_t timeout_milliseconds);
 KiottyNetBool   KiottyNet_isConnectionStreamOpen   (KiottyNetConnectionStream stream);
@@ -723,6 +725,7 @@ public:
     KiottyNet_ConnectionStream& operator=(KiottyNet_ConnectionStream&& other);   // 받는 쪽이 아직 close 하지 않았으면 먼저 소멸자와 같이 닫는다
     ~KiottyNet_ConnectionStream();                 // 아직 close 하지 않았으면 close(KiottyNet_thenClose(KIOTTY_NET_CODE_SUCCESS))
     KiottyNetResult read(void* buffer, size_t length, uint32_t timeout_milliseconds);
+    KiottyNetResult readUntil(KiottyNetSpan delimiter, void* buffer, size_t length, uint32_t timeout_milliseconds);
     KiottyNetResult write(KiottyNetSpan data, uint32_t timeout_milliseconds);
     KiottyNetCode   writeFile(const char* path, uint64_t offset, uint64_t length, uint32_t timeout_milliseconds);
     bool            open() const;
@@ -803,6 +806,7 @@ public:
     void            disconnect();
     KiottyNetCode   cancel();                                                                               // 아무 thread
     KiottyNetResult read(void* buffer, size_t length, uint32_t timeout_milliseconds);
+    KiottyNetResult readUntil(KiottyNetSpan delimiter, void* buffer, size_t length, uint32_t timeout_milliseconds);
     KiottyNetResult write(KiottyNetSpan data, uint32_t timeout_milliseconds);
 };
 ```
@@ -816,6 +820,7 @@ KiottyNetCode   KiottyNet_connectStreamClient(KiottyNetStreamClientHandle client
 void            KiottyNet_disconnectStreamClient(KiottyNetStreamClientHandle client);   /* 남은 cancel 도 지운다 */
 KiottyNetCode   KiottyNet_cancelStreamClient(KiottyNetStreamClientHandle client);       /* 아무 thread. 막힌 read / write / connect 를 깨운다. NULL 이면 KIOTTY_NET_CODE_INVALID_ARGUMENT */
 KiottyNetResult KiottyNet_readStreamClient(KiottyNetStreamClientHandle client, void* buffer, size_t length, uint32_t timeout_milliseconds);   /* 최대 length. 0 바이트면 KIOTTY_NET_CODE_PEER_CLOSED */
+KiottyNetResult KiottyNet_readStreamClientUntil(KiottyNetStreamClientHandle client, KiottyNetSpan delimiter, void* buffer, size_t length, uint32_t timeout_milliseconds);   /* readConnectionStreamUntil 과 같은 규칙. 취소되면 { 0, CANCELLED } 이고 온 바이트는 남는다 */
 KiottyNetResult KiottyNet_writeStreamClient(KiottyNetStreamClientHandle client, KiottyNetSpan data, uint32_t timeout_milliseconds);   /* 상대 바이트가 오면 { 보낸 만큼, KIOTTY_NET_CODE_DATA_ARRIVED_WHILE_WRITING } 로 멈춘다. writeConnectionStream 과 같은 규칙 */
 ```
 

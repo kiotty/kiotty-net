@@ -90,5 +90,9 @@ namespace kiotty::net::implementation
         ArrivalWatch  _watch;
     };
 
-    LineResult readLine(ConnectionStream stream, uint32_t timeout_milliseconds);
+    KiottyNetResult readUntil(ConnectionStream stream,
+                              Span<char> buffer,
+                              Span<const char> delimiter,
+                              uint32_t timeout_milliseconds);
+    LineResult      readLine(ConnectionStream stream, uint32_t timeout_milliseconds);
 }

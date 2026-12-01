@@ -53,6 +53,10 @@ namespace kiotty::net::implementation
         KiottyNetResult         readStream(int64_t id,
                                            Span<char> buffer,
                                            uint32_t timeout_milliseconds) override;
+        KiottyNetResult         readStreamUntil(int64_t id,
+                                                Span<char> buffer,
+                                                Span<const char> delimiter,
+                                                uint32_t timeout_milliseconds) override;
         KiottyNetResult         writeStream(int64_t id,
                                             KiottyNetSpan data,
                                             uint32_t timeout_milliseconds) override;

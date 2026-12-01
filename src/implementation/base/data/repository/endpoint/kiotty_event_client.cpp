@@ -128,6 +128,14 @@ namespace kiotty::net::implementation
         return access().readStream(id, buffer, timeout_milliseconds);
     }
 
+    KiottyNetResult EventClient::readStreamUntil(int64_t id,
+                                                 Span<char> buffer,
+                                                 Span<const char> delimiter,
+                                                 uint32_t timeout_milliseconds)
+    {
+        return access().readStreamUntil(id, buffer, delimiter, timeout_milliseconds);
+    }
+
     KiottyNetResult EventClient::writeStream(int64_t id,
                                              KiottyNetSpan data,
                                              uint32_t timeout_milliseconds)

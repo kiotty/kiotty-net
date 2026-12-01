@@ -50,6 +50,7 @@ set(KIOTTY_NET_SOURCES
     src/implementation/core/kiotty_clock.cpp
     src/implementation/core/kiotty_deadline.cpp
     src/implementation/core/kiotty_parse_integer.cpp
+    src/implementation/core/kiotty_delimiter.cpp
     src/implementation/core/kiotty_stage.cpp
     src/implementation/core/kiotty_text.cpp
     src/implementation/core/kiotty_sha1.cpp

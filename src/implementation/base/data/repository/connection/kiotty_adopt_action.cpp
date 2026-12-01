@@ -1,6 +1,7 @@
 #include "base/data/repository/connection/kiotty_adopt_action.h"
 
 #include "base/data/repository/connection/kiotty_sender.h"
+#include "core/kiotty_delimiter.h"
 
 namespace kiotty::net::implementation
 {
@@ -10,7 +11,6 @@ namespace kiotty::net::implementation
         AdoptResult adoptReadUntil(const KiottyNetConnectionAction& returned);
         AdoptResult adoptWrite(const KiottyNetConnectionAction& returned, StageBase& send);
         AdoptResult adoptClose(const KiottyNetConnectionAction& returned, StageBase& send);
-        bool        isValidDelimiter(KiottyNetSpan delimiter, size_t max);
         bool        isValidWrite(KiottyNetSpan data);
     }
 
@@ -44,7 +44,8 @@ namespace kiotty::net::implementation
 
         AdoptResult adoptReadUntil(const KiottyNetConnectionAction& returned)
         {
-            const KiottyNetSpan delimiter = returned.delimiter;
+            const KiottyNetSpan given = returned.delimiter;
+            const Span<const char> delimiter{ given.data, given.length };
             const bool valid = isValidDelimiter(delimiter, returned.max);
             if (!valid) { return AdoptResult::failure(KIOTTY_NET_CODE_INVALID_ARGUMENT); }
             return AdoptResult::success(IoAction::from(returned));
@@ -68,19 +69,6 @@ namespace kiotty::net::implementation
             const KiottyNetCode staged = Sender::stage(send, returned.data);
             if (staged != KIOTTY_NET_CODE_SUCCESS) { return AdoptResult::failure(staged); }
             return AdoptResult::success(IoAction::closeAfterSend(returned.reason));
-        }
-
-        bool isValidDelimiter(KiottyNetSpan delimiter, size_t max)
-        {
-            if (delimiter.data == nullptr)
-            {
-                return false;
-            }
-            if (delimiter.length == 0 || delimiter.length > IoAction::MAX_DELIMITER_LENGTH)
-            {
-                return false;
-            }
-            return max >= delimiter.length;
         }
 
         bool isValidWrite(KiottyNetSpan data)

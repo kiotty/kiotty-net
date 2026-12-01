@@ -277,6 +277,12 @@ namespace kiotty_test
         return result;
     }
 
+    KiottyNetResult FakeEndpoint::readStreamUntil(int64_t, kiotty::net::implementation::Span<char>, kiotty::net::implementation::Span<const char>, uint32_t)
+    {
+        KiottyNetResult result = { 0, KIOTTY_NET_CODE_INVALID_ARGUMENT };
+        return result;
+    }
+
     KiottyNetResult FakeEndpoint::writeStream(int64_t, KiottyNetSpan, uint32_t)
     {
         KiottyNetResult result = { 0, KIOTTY_NET_CODE_INVALID_ARGUMENT };

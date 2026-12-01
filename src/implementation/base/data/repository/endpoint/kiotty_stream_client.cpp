@@ -116,6 +116,18 @@ namespace kiotty::net::implementation
         return KiottyNetResult{ 0, KIOTTY_NET_CODE_INVALID_ARGUMENT };
     }
 
+    KiottyNetResult StreamClient::readStreamUntil(int64_t id,
+                                                  Span<char> buffer,
+                                                  Span<const char> delimiter,
+                                                  uint32_t timeout_milliseconds)
+    {
+        (void)id;
+        (void)buffer;
+        (void)delimiter;
+        (void)timeout_milliseconds;
+        return KiottyNetResult{ 0, KIOTTY_NET_CODE_INVALID_ARGUMENT };
+    }
+
     KiottyNetResult StreamClient::writeStream(int64_t id,
                                               KiottyNetSpan data,
                                               uint32_t timeout_milliseconds)

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/kiotty_delimiter.h"
 #include "kiotty_net_base.h"
 
 #include <cstddef>
@@ -29,7 +30,7 @@ namespace kiotty::net::implementation
 
     struct IoAction
     {
-        static constexpr size_t MAX_DELIMITER_LENGTH = 4;
+        static constexpr size_t MAX_DELIMITER_LENGTH = MAX_DELIMITER_BYTES;
 
         union
         {

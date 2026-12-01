@@ -1,15 +1,33 @@
 #include "base/data/repository/stream/kiotty_connection_stream.h"
 
 #include "core/kiotty_codes.h"
+#include "core/kiotty_delimiter.h"
 #include "core/kiotty_text.h"
+
+#include <algorithm>
+#include <limits>
 
 namespace kiotty::net::implementation
 {
     namespace
     {
+        constexpr size_t           WHOLE_STAGE = std::numeric_limits<size_t>::max();
+        constexpr Span<const char> LINE_FEED_SPAN{ &LINE_FEED, 1 };
+
+        struct StagedPiece
+        {
+            Span<const char> data;
+            KiottyNetCode    code;
+        };
+
+        StagedPiece      peekUntil(ConnectionStream& stream,
+                                   Span<const char> delimiter,
+                                   size_t max,
+                                   uint32_t timeout_milliseconds);
+        StagedPiece      unfoundPiece(Span<const char> view, size_t delimiter_length);
+        StagedPiece      failedPiece(KiottyNetCode code);
         Span<const char> stagedOf(StageBase& stage);
-        size_t           findLineFeed(Span<const char> staged, size_t from);
-        Span<const char> lineBefore(Span<const char> staged, size_t line_feed);
+        Span<const char> lineIn(Span<const char> piece);
     }
 
     StagedResult ConnectionStream::peek(size_t wanted, uint32_t timeout_milliseconds)
@@ -53,47 +71,86 @@ namespace kiotty::net::implementation
         }
     }
 
+    KiottyNetResult readUntil(ConnectionStream stream,
+                              Span<char> buffer,
+                              Span<const char> delimiter,
+                              uint32_t timeout_milliseconds)
+    {
+        const bool is_missing = buffer.data == nullptr;
+        const bool is_valid = isValidDelimiter(delimiter, buffer.length);
+        if (is_missing || !is_valid) { return resultOf(0, KIOTTY_NET_CODE_INVALID_ARGUMENT); }
+        const uint32_t timeout = timeout_milliseconds;
+        const StagedPiece piece = peekUntil(stream, delimiter, buffer.length, timeout);
+        (void)buffer.copyFrom(piece.data);
+        stream.consume(piece.data.length);
+        return resultOf(piece.data.length, piece.code);
+    }
+
     LineResult readLine(ConnectionStream stream, uint32_t timeout_milliseconds)
     {
-        const Deadline deadline(timeout_milliseconds);
-        size_t searched = 0;
-        for (;;)
-        {
-            if (deadline.expired()) { return LineResult::failure(KIOTTY_NET_CODE_TIMEOUT); }
-            const StagedResult staged = stream.peek(searched + 1, deadline.bound(0));
-            if (!staged) { return LineResult::failure(staged.code); }
-            const size_t line_feed = findLineFeed(staged.value, searched);
-            if (line_feed < staged.value.length)
-            {
-                stream.consume(line_feed + 1);
-                return LineResult::success(lineBefore(staged.value, line_feed));
-            }
-            searched = staged.value.length;
-        }
+        const uint32_t timeout = timeout_milliseconds;
+        const StagedPiece piece = peekUntil(stream, LINE_FEED_SPAN, WHOLE_STAGE, timeout);
+        const bool is_too_long = piece.code == KIOTTY_NET_CODE_DELIMITER_NOT_FOUND;
+        if (is_too_long) { return LineResult::failure(KIOTTY_NET_CODE_BUFFER_FULL); }
+        if (piece.code != KIOTTY_NET_CODE_SUCCESS) { return LineResult::failure(piece.code); }
+        stream.consume(piece.data.length);
+        return LineResult::success(lineIn(piece.data));
     }
 
     namespace
     {
+        StagedPiece peekUntil(ConnectionStream& stream,
+                              Span<const char> delimiter,
+                              size_t max,
+                              uint32_t timeout_milliseconds)
+        {
+            const Deadline deadline(timeout_milliseconds);
+            size_t wanted = delimiter.length;
+            size_t position = 0;
+            for (;;)
+            {
+                if (deadline.expired()) { return failedPiece(KIOTTY_NET_CODE_TIMEOUT); }
+                const StagedResult received = stream.peek(wanted, deadline.bound(0));
+                const bool is_stage_full = received.code == KIOTTY_NET_CODE_BUFFER_FULL;
+                if (!received && !is_stage_full) { return failedPiece(received.code); }
+                const StagedResult staged = stream.peek(0, 0);
+                const char* data = staged.value.data;
+                const Span<const char> view{ data, std::min(staged.value.length, max) };
+                position = findDelimiter(view, delimiter, position);
+                const size_t end = position + delimiter.length;
+                const bool is_found = end <= view.length;
+                if (is_found) { return StagedPiece{ { data, end }, KIOTTY_NET_CODE_SUCCESS }; }
+                const bool is_full = is_stage_full || view.length == max;
+                if (is_full) { return unfoundPiece(view, delimiter.length); }
+                wanted = view.length + 1;
+            }
+        }
+
+        StagedPiece unfoundPiece(Span<const char> view, size_t delimiter_length)
+        {
+            const bool is_too_small = view.length < delimiter_length;
+            if (is_too_small) { return failedPiece(KIOTTY_NET_CODE_INVALID_ARGUMENT); }
+            const size_t length = view.length - delimiter_length + 1;
+            return StagedPiece{ { view.data, length }, KIOTTY_NET_CODE_DELIMITER_NOT_FOUND };
+        }
+
+        StagedPiece failedPiece(KiottyNetCode code)
+        {
+            return StagedPiece{ { nullptr, 0 }, code };
+        }
+
         Span<const char> stagedOf(StageBase& stage)
         {
             StageBase::Consumer consumer = stage.consumer();
             return Span<const char>{ consumer.peek(), consumer.readable() };
         }
 
-        size_t findLineFeed(Span<const char> staged, size_t from)
+        Span<const char> lineIn(Span<const char> piece)
         {
-            for (size_t i = from; i < staged.length; ++i)
-            {
-                if (staged[i] == LINE_FEED) { return i; }
-            }
-            return staged.length;
-        }
-
-        Span<const char> lineBefore(Span<const char> staged, size_t line_feed)
-        {
-            const bool has_return = line_feed > 0 && staged[line_feed - 1] == CARRIAGE_RETURN;
+            const size_t line_feed = piece.length - 1;
+            const bool has_return = line_feed > 0 && piece[line_feed - 1] == CARRIAGE_RETURN;
             const size_t length = has_return ? line_feed - 1 : line_feed;
-            return Span<const char>{ staged.data, length };
+            return Span<const char>{ piece.data, length };
         }
     }
 }

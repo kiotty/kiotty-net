@@ -264,6 +264,25 @@ TEST_F(StreamClientCancelTest, CancelWakesABlockedReadAndTheConnectionStaysOpen)
     EXPECT_EQ("go", std::string(reply, sizeof(reply)));
 }
 
+TEST_F(StreamClientCancelTest, CancelWakesABlockedReadUntilAndTheBytesStay)
+{
+    kiotty_test::LoopbackPeer peer;
+    connectTo(peer);
+    ASSERT_TRUE(peer.sendAll("half", 4));
+    char buffer[16] = {};
+    const KiottyNetSpan end = spanOf("\n", 1);
+    const Timed woken = cancelDuring(client, [&]() {
+        return KiottyNet_readStreamClientUntil(client, end, buffer, sizeof(buffer), 0);
+    });
+    EXPECT_EQ(KIOTTY_NET_CODE_CANCELLED, woken.result.code);
+    EXPECT_EQ(0, woken.result.bytes);
+    EXPECT_LT(woken.elapsed, CANCEL_DELAY_MS + WAKE_BOUND_MS);
+    ASSERT_TRUE(peer.sendAll(" done\n", 6));
+    const KiottyNetResult got = KiottyNet_readStreamClientUntil(client, end, buffer, sizeof(buffer), WAIT_MS);
+    ASSERT_EQ(KIOTTY_NET_CODE_SUCCESS, got.code);
+    EXPECT_EQ("half done\n", std::string(buffer, static_cast<size_t>(got.bytes)));
+}
+
 TEST_F(StreamClientCancelTest, CancelWakesABlockedWriteThatCanGoOnFromWhereItStopped)
 {
     kiotty_test::LoopbackPeer peer;
@@ -341,6 +360,7 @@ TEST_F(StreamClientCancelTest, CppWrapperCancelsTheNextCall)
     char buffer[4] = {};
     EXPECT_EQ(KIOTTY_NET_CODE_CANCELLED, cpp.read(buffer, sizeof(buffer), WAIT_MS).code);
     EXPECT_EQ(KIOTTY_NET_CODE_CLOSED, cpp.read(buffer, sizeof(buffer), WAIT_MS).code);
+    EXPECT_EQ(KIOTTY_NET_CODE_CLOSED, cpp.readUntil(spanOf("\n", 1), buffer, sizeof(buffer), WAIT_MS).code);
 }
 
 TEST_F(StreamClientCancelTest, CancelWakesATlsHandshake)

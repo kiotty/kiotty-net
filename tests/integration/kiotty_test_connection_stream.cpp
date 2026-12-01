@@ -652,6 +652,163 @@ TEST(ConnectionStream, ReadLineReturnsPeerClosedWhenThePeerLeavesMidLine)
     EXPECT_EQ(line.code, KIOTTY_NET_CODE_PEER_CLOSED);
 }
 
+namespace
+{
+    struct Until
+    {
+        std::string   text;
+        KiottyNetCode code;
+    };
+
+    Until untilOf(ConnectionStream stream, const std::string& delimiter, size_t length, uint32_t timeout)
+    {
+        char buffer[CAPACITY];
+        const Span<const char> end{ delimiter.data(), delimiter.size() };
+        const KiottyNetResult got = readUntil(stream, Span<char>{ buffer, length }, end, timeout);
+        return Until{ std::string(buffer, static_cast<size_t>(got.bytes)), got.code };
+    }
+}
+
+TEST(ConnectionStream, ReadUntilReturnsTheBytesWithTheDelimiterAndLeavesTheRest)
+{
+    LoopbackPeer peer;
+    Side side;
+    ASSERT_TRUE(connect(peer, side));
+    ASSERT_TRUE(peer.sendAll("one\r\n\r\ntwo", 10));
+    const Until first = untilOf(side.stream(), "\r\n", 64, WAIT_MS);
+    EXPECT_EQ(first.code, KIOTTY_NET_CODE_SUCCESS);
+    EXPECT_EQ(first.text, "one\r\n");
+    const Until empty = untilOf(side.stream(), "\r\n", 64, WAIT_MS);
+    EXPECT_EQ(empty.code, KIOTTY_NET_CODE_SUCCESS);
+    EXPECT_EQ(empty.text, "\r\n");
+    EXPECT_EQ(readExactly(side.stream(), 3), "two");
+}
+
+TEST(ConnectionStream, ReadUntilFindsADelimiterSplitAcrossReceives)
+{
+    LoopbackPeer peer;
+    Side side;
+    ASSERT_TRUE(connect(peer, side));
+    ASSERT_TRUE(peer.sendAll("ab\r", 3));
+    std::thread sender([&]() {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        peer.sendAll("\nc", 2);
+    });
+    const Until line = untilOf(side.stream(), "\r\n", 64, WAIT_MS);
+    sender.join();
+    EXPECT_EQ(line.code, KIOTTY_NET_CODE_SUCCESS);
+    EXPECT_EQ(line.text, "ab\r\n");
+    EXPECT_EQ(readExactly(side.stream(), 1), "c");
+}
+
+TEST(ConnectionStream, ReadUntilWithAFullStageReturnsPiecesUntilTheDelimiterIsFound)
+{
+    LoopbackPeer peer;
+    Side side(16);
+    ASSERT_TRUE(connect(peer, side));
+    const std::string sent = std::string(15, 'a') + "\r\n" + std::string(20, 'b') + "\r\n";
+    ASSERT_TRUE(peer.sendAll(sent.data(), sent.size()));
+    const Until first = untilOf(side.stream(), "\r\n", 64, WAIT_MS);
+    EXPECT_EQ(first.code, KIOTTY_NET_CODE_DELIMITER_NOT_FOUND);
+    EXPECT_EQ(first.text, std::string(15, 'a'));
+    const Until end = untilOf(side.stream(), "\r\n", 64, WAIT_MS);
+    EXPECT_EQ(end.code, KIOTTY_NET_CODE_SUCCESS);
+    EXPECT_EQ(end.text, "\r\n");
+    const Until second = untilOf(side.stream(), "\r\n", 64, WAIT_MS);
+    EXPECT_EQ(second.code, KIOTTY_NET_CODE_DELIMITER_NOT_FOUND);
+    EXPECT_EQ(second.text, std::string(15, 'b'));
+    const Until last = untilOf(side.stream(), "\r\n", 64, WAIT_MS);
+    EXPECT_EQ(last.code, KIOTTY_NET_CODE_SUCCESS);
+    EXPECT_EQ(last.text, std::string(5, 'b') + "\r\n");
+}
+
+TEST(ConnectionStream, ReadUntilNeverWritesPastASmallBuffer)
+{
+    LoopbackPeer peer;
+    Side side;
+    ASSERT_TRUE(connect(peer, side));
+    kiotty_test::put(side.receive, "abcdef\n");
+    const Until piece = untilOf(side.stream(), "\n", 4, WAIT_MS);
+    EXPECT_EQ(piece.code, KIOTTY_NET_CODE_DELIMITER_NOT_FOUND);
+    EXPECT_EQ(piece.text, "abcd");
+    const Until rest = untilOf(side.stream(), "\n", 4, WAIT_MS);
+    EXPECT_EQ(rest.code, KIOTTY_NET_CODE_SUCCESS);
+    EXPECT_EQ(rest.text, "ef\n");
+}
+
+TEST(ConnectionStream, ReadUntilTimesOutWithoutTakingAnything)
+{
+    LoopbackPeer peer;
+    Side side;
+    ASSERT_TRUE(connect(peer, side));
+    ASSERT_TRUE(peer.sendAll("part", 4));
+    const Until late = untilOf(side.stream(), "\n", 64, 100);
+    EXPECT_EQ(late.code, KIOTTY_NET_CODE_TIMEOUT);
+    EXPECT_EQ(late.text, "");
+    ASSERT_TRUE(peer.sendAll("ial\n", 4));
+    const Until whole = untilOf(side.stream(), "\n", 64, WAIT_MS);
+    EXPECT_EQ(whole.code, KIOTTY_NET_CODE_SUCCESS);
+    EXPECT_EQ(whole.text, "partial\n");
+}
+
+TEST(ConnectionStream, ReadUntilWhenThePeerLeavesIsPeerClosedAndTheBytesStayReadable)
+{
+    LoopbackPeer peer;
+    Side side;
+    ASSERT_TRUE(connect(peer, side));
+    ASSERT_TRUE(peer.sendAll("part", 4));
+    peer.close();
+    const Until cut = untilOf(side.stream(), "\n", 64, WAIT_MS);
+    EXPECT_EQ(cut.code, KIOTTY_NET_CODE_PEER_CLOSED);
+    EXPECT_EQ(cut.text, "");
+    EXPECT_EQ(readExactly(side.stream(), 4), "part");
+}
+
+TEST(ConnectionStream, ReadUntilRejectsADelimiterThatCannotBeFound)
+{
+    LoopbackPeer peer;
+    Side side;
+    LoopbackPeer other;
+    Side tiny(1);
+    ASSERT_TRUE(connect(peer, side));
+    ASSERT_TRUE(connect(other, tiny));
+    ASSERT_TRUE(other.sendAll("ab", 2));
+    const KiottyNetCode invalid = KIOTTY_NET_CODE_INVALID_ARGUMENT;
+    EXPECT_EQ(untilOf(side.stream(), "", 64, WAIT_MS).code, invalid);
+    EXPECT_EQ(untilOf(side.stream(), "12345", 64, WAIT_MS).code, invalid);
+    EXPECT_EQ(untilOf(side.stream(), "\r\n", 1, WAIT_MS).code, invalid);
+    EXPECT_EQ(untilOf(tiny.stream(), "\r\n", 64, WAIT_MS).code, invalid);
+    const Span<const char> end{ "\n", 1 };
+    EXPECT_EQ(readUntil(side.stream(), Span<char>{ nullptr, 4 }, end, WAIT_MS).code, invalid);
+}
+
+TEST(ConnectionStream, ReadUntilTlsReturnsPiecesOfALineLongerThanTheStage)
+{
+    REQUIRE_TLS();
+    Profiles profiles;
+    std::unique_ptr<Side> server(new Side());
+    std::unique_ptr<Side> client(new Side());
+    ASSERT_TRUE(handshake(profiles, *server, *client));
+    const std::string sent = std::string(CAPACITY * 2, 'a') + "\r\ntail";
+    std::thread sender([&]() { server->stream().write(spanOf(sent), WAIT_MS); });
+    std::string line;
+    KiottyNetCode code = KIOTTY_NET_CODE_DELIMITER_NOT_FOUND;
+    size_t pieces = 0;
+    while (code == KIOTTY_NET_CODE_DELIMITER_NOT_FOUND)
+    {
+        const Until piece = untilOf(client->stream(), "\r\n", CAPACITY, WAIT_MS);
+        line += piece.text;
+        code = piece.code;
+        pieces += 1;
+    }
+    const std::string tail = readExactly(client->stream(), 4);
+    sender.join();
+    EXPECT_EQ(code, KIOTTY_NET_CODE_SUCCESS);
+    EXPECT_EQ(line, std::string(CAPACITY * 2, 'a') + "\r\n");
+    EXPECT_EQ(pieces, 3u);
+    EXPECT_EQ(tail, "tail");
+}
+
 TEST(ConnectionStream, PeekReceivesUntilTheWantedBytesAreStaged)
 {
     LoopbackPeer peer;

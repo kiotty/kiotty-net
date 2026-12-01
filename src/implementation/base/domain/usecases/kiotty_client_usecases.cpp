@@ -56,6 +56,20 @@ namespace kiotty::net::implementation
         return KiottyNetResult{ got.bytes, cancelledOr(client, got.code) };
     }
 
+    KiottyNetResult readStreamClientUntil(StreamClient& client,
+                                          Span<char> buffer,
+                                          Span<const char> delimiter,
+                                          uint32_t timeout_milliseconds)
+    {
+        const bool is_cancelled = client.stop().accept();
+        if (is_cancelled) { return KiottyNetResult{ 0, KIOTTY_NET_CODE_CANCELLED }; }
+        const StreamResult stream = client.stream();
+        if (!stream) { return KiottyNetResult{ 0, stream.code }; }
+        const KiottyNetResult got =
+            readUntil(stream.value(), buffer, delimiter, timeout_milliseconds);
+        return KiottyNetResult{ got.bytes, cancelledOr(client, got.code) };
+    }
+
     KiottyNetResult writeStreamClient(StreamClient& client,
                                       KiottyNetSpan data,
                                       uint32_t timeout_milliseconds)

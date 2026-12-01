@@ -312,6 +312,18 @@ KiottyNetResult KiottyNet_readConnectionStream(KiottyNetConnectionStream stream,
     return stream.owner->readStream(stream.id, target, timeout_milliseconds);
 }
 
+KiottyNetResult KiottyNet_readConnectionStreamUntil(KiottyNetConnectionStream stream,
+                                                    KiottyNetSpan delimiter,
+                                                    void* buffer,
+                                                    size_t length,
+                                                    uint32_t timeout_milliseconds)
+{
+    if (stream.owner == nullptr || !isUsable(buffer, length)) { return invalidResult(); }
+    const net::Span<char> target{ static_cast<char*>(buffer), length };
+    const net::Span<const char> end{ delimiter.data, delimiter.length };
+    return stream.owner->readStreamUntil(stream.id, target, end, timeout_milliseconds);
+}
+
 KiottyNetResult KiottyNet_writeConnectionStream(KiottyNetConnectionStream stream,
                                                 KiottyNetSpan data,
                                                 uint32_t timeout_milliseconds)
@@ -420,6 +432,18 @@ KiottyNetResult KiottyNet_readStreamClient(KiottyNetStreamClientHandle client,
     if (client == nullptr || !isUsable(buffer, length)) { return invalidResult(); }
     const net::Span<char> target{ static_cast<char*>(buffer), length };
     return net::readStreamClient(*client, target, timeout_milliseconds);
+}
+
+KiottyNetResult KiottyNet_readStreamClientUntil(KiottyNetStreamClientHandle client,
+                                                KiottyNetSpan delimiter,
+                                                void* buffer,
+                                                size_t length,
+                                                uint32_t timeout_milliseconds)
+{
+    if (client == nullptr || !isUsable(buffer, length)) { return invalidResult(); }
+    const net::Span<char> target{ static_cast<char*>(buffer), length };
+    const net::Span<const char> end{ delimiter.data, delimiter.length };
+    return net::readStreamClientUntil(*client, target, end, timeout_milliseconds);
 }
 
 KiottyNetResult KiottyNet_writeStreamClient(KiottyNetStreamClientHandle client,
